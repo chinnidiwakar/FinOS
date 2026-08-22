@@ -1,0 +1,65 @@
+"""
+Adding a holding may resolve an existing backlog of unresolved_account ingest
+events (e.g. via the "Suggested accounts" card on /accounts) — covers:
+  - _holding_last4: derives the match key resolve_account() would use
+  - post_holding: never fails account creation when reconciliation can't run
+    (no active Gmail connection) — reconciled stays None
+"""
+
+import uuid
+
+import pytest
+import pytest_asyncio
+
+from api.models.persons import Person
+from api.routes.v1.holdings import _holding_last4, post_holding
+from api.schemas.holdings import HoldingCreate
+
+pytestmark = pytest.mark.asyncio
+
+
+def test_holding_last4_explicit():
+    assert _holding_last4({"last4": "5008"}) == "5008"
+
+
+def test_holding_last4_from_account_number():
+    assert _holding_last4({"account_number": "0123456789"}) == "6789"
+
+
+def test_holding_last4_prefers_explicit_over_account_number():
+    assert _holding_last4({"last4": "1111", "account_number": "0123456789"}) == "1111"
+
+
+def test_holding_last4_missing_returns_none():
+    assert _holding_last4({}) is None
+
+
+def test_holding_last4_short_account_number_ignored():
+    assert _holding_last4({"account_number": "12"}) is None
+
+
+@pytest_asyncio.fixture
+async def person(db_session):
+    p = Person(id=uuid.uuid4(), name="Test")
+    db_session.add(p)
+    await db_session.commit()
+    return p
+
+
+async def test_post_holding_without_gmail_connection_skips_reconcile(db_session, person):
+    """No active google connection for this person — reconcile is skipped,
+    not an error, and the holding is still created normally."""
+    body = HoldingCreate(
+        holding_type="credit_card", nickname="Amazon Pay ICICI",
+        institution="ICICI Bank", metadata={"last4": "5008"},
+    )
+    result = await post_holding(body, db_session, person.id)
+    assert result.nickname == "Amazon Pay ICICI"
+    assert result.reconciled is None
+
+
+async def test_post_holding_without_last4_skips_reconcile(db_session, person):
+    """No last4/account_number in metadata at all — nothing to reconcile against."""
+    body = HoldingCreate(holding_type="other", nickname="Misc", metadata={})
+    result = await post_holding(body, db_session, person.id)
+    assert result.reconciled is None

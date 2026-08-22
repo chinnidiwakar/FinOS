@@ -1,0 +1,139 @@
+services:
+
+  # ── Postgres 16 ──────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks:
+      - internal
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-finos}
+      POSTGRES_USER: ${POSTGRES_USER:-finos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-finos} -d ${POSTGRES_DB:-finos}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis 7 ──────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks:
+      - internal
+      - parser-net    # Parser worker can reach Redis but not DB
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  # ── FastAPI ───────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/docker/api.Dockerfile
+    restart: unless-stopped
+    networks:
+      - internal
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync+restart
+          path: ../../api
+          target: /app/api
+
+  # ── Next.js 15 ───────────────────────────────────────────────────────────
+  web:
+    build:
+      context: ../../web
+      dockerfile: ../infra/docker/web.Dockerfile
+      args:
+        NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
+    restart: unless-stopped
+    networks:
+      - internal
+    ports:
+      - "127.0.0.1:3002:3000"
+    environment:
+      API_URL: http://api:8000
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      MCP_OAUTH_URL: http://mcp-oauth:8010
+    depends_on:
+      - api
+      - mcp-oauth
+
+  # ── MCP OAuth server (Phase 1 remote connector, docs/ctx/mcp.md) ─────────
+  # Isolated sidecar — the `mcp` SDK's starlette pin conflicts with FastAPI's,
+  # so this can't live in the `api` container/venv. Reuses api.repos.* for its
+  # own OAuth tables + that person's mcp_token; calls the `api` container over
+  # HTTP for everything else (api/mcp/tools.py, shared with Phase 0).
+  mcp-oauth:
+    build:
+      context: ../..
+      dockerfile: infra/docker/mcp.Dockerfile
+    restart: unless-stopped
+    networks:
+      - internal
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      FINOS_API_BASE_URL: http://api:8000
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  # ── Parser worker (no DB access) ─────────────────────────────────────────
+  parser-worker:
+    build:
+      context: ../..
+      dockerfile: infra/docker/parser.Dockerfile
+    restart: unless-stopped
+    networks:
+      - parser-net    # Redis only — deliberately no 'internal' network
+    env_file:
+      - .env
+    volumes:
+      - parser_input:/input:ro     # PDFs dropped here by ingestion service
+      - parser_output:/output      # Parsed JSON written here
+    depends_on:
+      redis:
+        condition: service_healthy
+
+networks:
+  internal:
+    driver: bridge
+  parser-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  parser_input:
+  parser_output:

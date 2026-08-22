@@ -1,0 +1,149 @@
+name: Mobile Release
+
+# Builds a signed Android release APK on every push to main that touches the
+# KMP app and publishes it as a GitHub Release. iOS is intentionally not
+# built/released here — there's no Apple Developer account, distribution
+# certificate, or provisioning profile configured, so a real installable
+# .ipa isn't possible yet. The existing android-build job in ci.yml still
+# runs on every PR for compile validation; this workflow is release-only.
+#
+# Versioning: commit messages in this repo already follow Conventional
+# Commits (feat:/fix:/...), so the release version is derived automatically
+# from the commits since the last release tag instead of relying on someone
+# to remember to bump androidApp/build.gradle.kts by hand — `feat` bumps
+# MINOR, anything else (fix/chore/docs/...) bumps PATCH. MAJOR is left at 0
+# on purpose: per SemVer's own spec, 0.y.z means "initial development, the
+# public API may still change" — i.e. alpha — and this app graduates out of
+# 0.x only when a human deliberately decides it's stable, not automatically.
+# versionCode uses the run number, which is guaranteed unique and increasing
+# without needing to track the previous value.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/finos-kmp/**'
+  workflow_dispatch: {}
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app/finos-kmp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: version
+        run: |
+          set -e
+          # Only match clean semver tags (android-vX.Y.Z) - earlier releases
+          # tagged android-vX.Y.Z-kmp-<sha> are legacy and ignored here.
+          # The glob alone isn't enough: 'android-v[0-9]*.[0-9]*.[0-9]*' also
+          # matches "android-v0.1.0-kmp-338097c" (the last [0-9]* is "a digit
+          # then anything"), which broke every release since the three
+          # legacy tags were created — confirmed live, this is exactly what
+          # made "Build changelog" fail with no visible output. Anchor with
+          # grep -E instead of relying on the glob to be exact.
+          LAST_TAG=$(git tag --list 'android-v*' | grep -E '^android-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          if [ -z "$LAST_TAG" ]; then
+            LAST_VERSION="0.0.0"
+            RANGE="HEAD"
+          else
+            LAST_VERSION="${LAST_TAG#android-v}"
+            RANGE="${LAST_TAG}..HEAD"
+          fi
+
+          SUBJECTS=$(git log $RANGE --pretty=format:'%s' -- .)
+          BODIES=$(git log $RANGE --pretty=format:'%B' -- .)
+
+          BUMP=patch
+          if echo "$SUBJECTS" | grep -qE '^[a-z]+(\([^)]+\))?!:' || echo "$BODIES" | grep -q 'BREAKING CHANGE'; then
+            BUMP=minor # major stays 0 in initial development (SemVer §4) even for breaking changes
+          elif echo "$SUBJECTS" | grep -qE '^feat(\([^)]+\))?:'; then
+            BUMP=minor
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$LAST_VERSION"
+          case "$BUMP" in
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+
+          echo "range=$RANGE" >> "$GITHUB_OUTPUT"
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=android-v${NEW_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=finos-android-v${NEW_VERSION}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Update app version
+        run: |
+          sed -i "s/versionCode = .*/versionCode = ${{ github.run_number }}/" androidApp/build.gradle.kts
+          sed -i "s/versionName = \".*\"/versionName = \"${{ steps.version.outputs.new_version }}\"/" androidApp/build.gradle.kts
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/finos-android-release.jks"
+
+      - name: Assemble signed release APK
+        env:
+          ANDROID_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/finos-android-release.jks
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :androidApp:assembleRelease
+
+      - name: Rename APK
+        run: |
+          cp androidApp/build/outputs/apk/release/androidApp-release.apk \
+             "${{ steps.version.outputs.apk_name }}"
+
+      - name: Build changelog
+        run: |
+          RANGE="${{ steps.version.outputs.range }}"
+          FEAT=$(git log $RANGE --no-merges --pretty=format:'- %s (%h)' -- . | grep -E '^- feat' || true)
+          FIX=$(git log $RANGE --no-merges --pretty=format:'- %s (%h)' -- . | grep -E '^- fix' || true)
+          OTHER=$(git log $RANGE --no-merges --pretty=format:'- %s (%h)' -- . | grep -vE '^- (feat|fix)' || true)
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          : > "$NOTES_FILE"
+          # `[ -n "$X" ] && cmd` is a set -e footgun: when $X is empty the
+          # test itself returns 1 (unguarded), killing the whole step
+          # instantly — which is *normal*, most ranges don't have all three
+          # of feat/fix/other. `|| true` on each line makes an empty
+          # category a no-op instead of a crash — confirmed live, this is
+          # exactly what silently broke every release since this script
+          # landed (no visible output before the failure, because it died
+          # on literally the first empty category it hit).
+          if [ -n "$FEAT" ]; then printf '### Added\n%s\n\n' "$FEAT" >> "$NOTES_FILE"; fi
+          if [ -n "$FIX" ]; then printf '### Fixed\n%s\n\n' "$FIX" >> "$NOTES_FILE"; fi
+          if [ -n "$OTHER" ]; then printf '### Other\n%s\n\n' "$OTHER" >> "$NOTES_FILE"; fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            "${{ steps.version.outputs.apk_name }}" \
+            --title "Android v${{ steps.version.outputs.new_version }}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --repo "${{ github.repository }}"

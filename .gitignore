@@ -1,0 +1,80 @@
+# Server config with real IPs/domains — keep local only
+infra/SERVER.md
+infra/nginx/*.conf
+!infra/nginx/default.conf.template
+
+# Real transaction fixtures (contain financial data)
+tests/parsers/fixtures/*_expected.json
+tests/parsers/fixtures/*.csv
+tests/parsers/fixtures/*.pdf
+
+# Android
+android-app/**/local.properties
+android-app/**/.gradle/
+android-app/**/build/
+android-app/**/.kotlin/
+android-app/**/*.iml
+
+# iOS / Xcode — iosApp.xcodeproj is generated from project.yml via `xcodegen generate`
+android-app/**/*.xcodeproj
+android-app/**/DerivedData/
+android-app/**/*.xcworkspace
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+env/
+venv/
+.venv/
+dist/
+build/
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Raw bank statements — contain personal financial data
+data/
+tests/parsers/fixtures/*.pdf
+tests/parsers/fixtures/*.csv
+
+# Secrets — never commit plaintext
+.env
+.env.*
+!.env.example
+infra/sops/keys/
+infra/nginx/.htpasswd
+*.key
+*.pem
+
+# SOPS-encrypted files ARE committed (plaintext are not)
+!infra/sops/*.yaml
+
+# Node
+node_modules/
+web/.env.local
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Docker
+.docker/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local Claude Code agent config/session data
+.claude/
+.playwright-mcp/

@@ -1,0 +1,8 @@
+[tools]
+python = "3.12"
+node = "20"
+
+[env]
+# Loaded automatically by mise when entering this directory.
+# Do NOT put secrets here — use infra/sops/secrets.yaml + make decrypt.
+PYTHONPATH = "."

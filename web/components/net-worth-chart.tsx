@@ -1,0 +1,86 @@
+"use client";
+import {
+  Area, AreaChart, CartesianGrid, ResponsiveContainer,
+  Tooltip, XAxis, YAxis,
+} from "recharts";
+import type { NetWorthPoint } from "@/lib/api";
+import { formatINR } from "@/lib/utils";
+
+interface Props { data: NetWorthPoint[] }
+
+function shortDate(d: string) {
+  return new Date(d).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
+}
+function fmtY(v: number) {
+  if (v >= 10000000) return `₹${(v / 10000000).toFixed(1)}Cr`;
+  if (v >= 100000)   return `₹${(v / 100000).toFixed(1)}L`;
+  if (v >= 1000)     return `₹${(v / 1000).toFixed(0)}K`;
+  return `₹${v}`;
+}
+
+export function NetWorthChart({ data }: Props) {
+  if (!data.length) return (
+    <p className="text-sm text-muted-foreground py-8 text-center">
+      No historical data yet — balances are recorded each time you upload a statement.
+    </p>
+  );
+
+  const chartData = data.map(d => ({
+    date:         d.date,
+    label:        shortDate(d.date),
+    net_worth:    d.net_worth,
+    assets:       d.total_assets,
+    liabilities:  d.total_liabilities,
+  }));
+
+  const latest   = data[data.length - 1];
+  const earliest = data[0];
+  const change   = latest.net_worth - earliest.net_worth;
+  const isUp     = change >= 0;
+
+  return (
+    <div className="space-y-3">
+      {/* Summary */}
+      <div className="flex items-end gap-4 px-1">
+        <div>
+          <p className="text-xs text-muted-foreground">Net Worth</p>
+          <p className="text-2xl font-bold">{formatINR(latest.net_worth)}</p>
+        </div>
+        <p className={`text-sm font-medium mb-0.5 ${isUp ? "text-positive" : "text-negative"}`}>
+          {isUp ? "▲" : "▼"} {formatINR(Math.abs(change))} since {shortDate(earliest.date)}
+        </p>
+      </div>
+
+      {/* Chart */}
+      <ResponsiveContainer width="100%" height={200}>
+        <AreaChart data={chartData} margin={{ top: 4, right: 8, left: 4, bottom: 4 }}>
+          <defs>
+            <linearGradient id="nwGradient" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%"  stopColor="hsl(var(--primary))" stopOpacity={0.2} />
+              <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+          <XAxis dataKey="label" tick={{ fontSize: 10 }} axisLine={false} tickLine={false} />
+          <YAxis tickFormatter={fmtY} tick={{ fontSize: 10 }} axisLine={false} tickLine={false} width={56} />
+          <Tooltip
+            formatter={(v: number, name: string): [string, string] => [
+              formatINR(v),
+              name === "net_worth" ? "Net Worth" : name === "assets" ? "Assets" : "Liabilities",
+            ]}
+            labelFormatter={(_l, payload) => payload?.[0]?.payload?.date ?? ""}
+            contentStyle={{
+              backgroundColor: "hsl(var(--popover))",
+              border: "1px solid hsl(var(--border))",
+              borderRadius: 6,
+              fontSize: 12,
+            }}
+            labelStyle={{ color: "hsl(var(--foreground))" }}
+            itemStyle={{ color: "hsl(var(--foreground))" }}
+          />
+          <Area type="monotone" dataKey="net_worth" stroke="hsl(var(--primary))" strokeWidth={2} fill="url(#nwGradient)" dot={data.length < 15} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

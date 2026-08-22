@@ -1,0 +1,26 @@
+from fastapi import APIRouter
+from api.routes.v1 import (
+    auth, categories, persons, holdings, transactions,
+    statements, dashboard, spend, sync, investments, ingest, connections,
+    statement_secrets, bills, recurring, reconciliation, connectors, mcp,
+)
+
+router = APIRouter(prefix="/v1")
+router.include_router(auth.router,              prefix="/auth",               tags=["auth"])
+router.include_router(persons.router,           prefix="/persons",            tags=["persons"])
+router.include_router(holdings.router,          prefix="/holdings",           tags=["holdings"])
+router.include_router(transactions.router,      prefix="/transactions",       tags=["transactions"])
+router.include_router(statements.router,        prefix="/statements",         tags=["statements"])
+router.include_router(dashboard.router,         prefix="/dashboard",          tags=["dashboard"])
+router.include_router(categories.router,        prefix="/categories",         tags=["categories"])
+router.include_router(spend.router,             prefix="/spend",              tags=["spend"])
+router.include_router(sync.router,              prefix="/sync",               tags=["sync"])
+router.include_router(investments.router,       prefix="/investments",        tags=["investments"])
+router.include_router(ingest.router,            prefix="/ingest",             tags=["ingest"])
+router.include_router(connections.router,       prefix="/connections",        tags=["connections"])
+router.include_router(connectors.router,        prefix="/connectors",         tags=["connectors"])
+router.include_router(statement_secrets.router, prefix="/statement-secrets",  tags=["statement-secrets"])
+router.include_router(bills.router,             prefix="/bills",              tags=["bills"])
+router.include_router(recurring.router,         prefix="/recurring",          tags=["recurring"])
+router.include_router(reconciliation.router,    prefix="/reconciliation",     tags=["reconciliation"])
+router.include_router(mcp.router,               prefix="/mcp",                tags=["mcp"])

@@ -1,0 +1,68 @@
+from fastapi import APIRouter, HTTPException
+from uuid import UUID
+
+from api.core.deps import DB, PersonID
+from api.repos.category_rules import (
+    create_rule, delete_rule, get_rule, list_rules, update_rule,
+)
+from api.repos.transactions import list_used_categories
+from api.schemas.categories import (
+    ApplyResult, CategoryRuleCreate, CategoryRuleRead, CategoryRuleUpdate, STANDARD_CATEGORIES,
+)
+from api.services.categorization import run_categorization
+
+router = APIRouter()
+
+
+@router.get("/standard", response_model=list[str])
+async def get_standard_categories():
+    """Return the built-in list of categories (used by UI dropdowns)."""
+    return STANDARD_CATEGORIES
+
+
+@router.get("/used", response_model=list[str])
+async def get_used_categories(db: DB, person_id: PersonID):
+    """Return distinct categories the user has previously assigned."""
+    return await list_used_categories(db, person_id)
+
+
+@router.get("/rules", response_model=list[CategoryRuleRead])
+async def get_rules(db: DB, person_id: PersonID):
+    return await list_rules(db, person_id)
+
+
+@router.post("/rules", response_model=CategoryRuleRead, status_code=201)
+async def post_rule(body: CategoryRuleCreate, db: DB, person_id: PersonID):
+    return await create_rule(db, person_id=person_id, source="user", **body.model_dump())
+
+
+def _check_owned(rule, person_id: UUID) -> None:
+    """A person may edit/delete the global seed catalog or their own personal
+    rules, but never another person's personal/learned rule."""
+    if rule.person_id is not None and rule.person_id != person_id:
+        raise HTTPException(status_code=404, detail="Rule not found")
+
+
+@router.patch("/rules/{rule_id}", response_model=CategoryRuleRead)
+async def patch_rule(rule_id: UUID, body: CategoryRuleUpdate, db: DB, person_id: PersonID):
+    rule = await get_rule(db, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    _check_owned(rule, person_id)
+    return await update_rule(db, rule, **{k: v for k, v in body.model_dump().items() if v is not None})
+
+
+@router.delete("/rules/{rule_id}", status_code=204)
+async def delete_rule_endpoint(rule_id: UUID, db: DB, person_id: PersonID):
+    rule = await get_rule(db, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    _check_owned(rule, person_id)
+    await delete_rule(db, rule)
+
+
+@router.post("/apply", response_model=ApplyResult)
+async def apply_categorization(db: DB, person_id: PersonID, use_llm: bool = True):
+    """Manually trigger categorization for all transactions. Safe to call anytime."""
+    result = await run_categorization(db, person_id, use_llm=use_llm)
+    return ApplyResult(**result)

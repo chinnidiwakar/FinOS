@@ -1,0 +1,829 @@
+"""
+Bank SMS parser — extracts transaction data from raw bank SMS text.
+
+Input : raw SMS text + sender ID + received_at timestamp
+Output: ParsedSMS dataclass, or None if the SMS is not a transaction alert.
+
+Supported banks (from actual SMS samples):
+  HDFC  (sender contains HDFCBK) — CC card 3410, savings account 2087
+  Axis  (sender contains AXISBK) — CC cards 5184/5110/1689, savings 0129
+  Kotak (sender contains KOTAKB) — savings account 3703
+
+Supported wallets (from actual SMS samples, account_kind="wallet"):
+  Pluxee     (sender contains PLUXEE) — meal wallet credit + card-spend debit
+  Amazon Pay (sender contains JUSPAY) — wallet-balance spend only, via Juspay gateway
+  Airtel     (sender contains AIRBNK) — wallet bill-payment spend only
+
+Dedup key strategy:
+  - UPI / NEFT / IMPS ref present → txn_ref = that reference number
+  - Card swipe (no ref)           → txn_ref = None, fall back to (account, date, amount)
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
+
+from parsers.base import StatementSummary
+from parsers.reference import extract_reference_value
+
+# Import lazily to avoid circular imports when used outside the API
+try:
+    from api.models.transactions import TxnType
+except ImportError:
+    from enum import Enum
+    class TxnType(str, Enum):  # type: ignore[no-redef]
+        standard    = "standard"
+        transfer    = "transfer"
+        cc_payment  = "cc_payment"
+        investment  = "investment"
+
+
+@dataclass
+class ParsedSMS:
+    amount:       Decimal
+    txn_type:     TxnType
+    direction:    str           # "debit" | "credit"
+    txn_date:     date
+    account_last4: str          # last 4 digits of card or account number
+    account_kind: str           # "cc" | "savings" | "wallet"
+    bank:         str           # "hdfc" | "axis" | "kotak"
+    merchant:     str | None    # VPA, merchant name, or beneficiary
+    txn_ref:      str | None    # UPI / NEFT / IMPS reference — primary dedup key
+    description_raw: str        # original raw SMS (stored verbatim)
+    available_balance: Decimal | None = None  # post-txn balance from savings SMS (never set for CC)
+
+
+def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
+    """
+    Parse a bank transaction SMS.
+    Returns ParsedSMS on success, None if not a financial transaction.
+
+    Strategy:
+      1. Hand-written parser — covers known patterns, extracts txn_ref reliably.
+      2. Axios rules fallback — 240+ production-tested patterns from rules.json,
+         catches edge cases the hand-written parser misses.
+    """
+    s = sender.lower()
+    if "hdfcbk" in s:
+        result = _parse_hdfc(raw, received_at)
+    elif "axisbk" in s:
+        result = _parse_axis(raw, received_at)
+    elif "kotakb" in s:
+        result = _parse_kotak(raw, received_at)
+    elif "pluxee" in s:
+        result = _parse_pluxee(raw, received_at)
+    elif "juspay" in s:
+        result = _parse_amazonpay_balance(raw, received_at)
+    elif "airbnk" in s:
+        result = _parse_airtel_wallet(raw, received_at)
+    else:
+        result = None
+
+    return result or _axios_fallback(raw, sender, received_at)
+
+
+# ── Shared helpers ────────────────────────────────────────────────────────────
+
+_MONTH_ABB = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+
+
+def _amt(s: str) -> Decimal | None:
+    try:
+        return Decimal(s.replace(",", "").strip())
+    except InvalidOperation:
+        return None
+
+
+def _date(s: str, received_at: datetime) -> date:
+    """Parse several Indian bank date formats into a date object."""
+    s = s.strip()
+    # YYYY-MM-DD
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        return date(int(m[1]), int(m[2]), int(m[3]))
+    # D-M-YYYY or DD-MM-YYYY
+    m = re.match(r"(\d{1,2})-(\d{1,2})-(\d{4})", s)
+    if m:
+        return date(int(m[3]), int(m[2]), int(m[1]))
+    # DD-MMM-YY e.g. 28-MAY-25
+    m = re.match(r"(\d{2})-([A-Z]{3})-(\d{2})", s.upper())
+    if m and m[2] in _MONTH_ABB:
+        return date(2000 + int(m[3]), _MONTH_ABB[m[2]], int(m[1]))
+    # DD-MM-YY e.g. 03-06-25
+    m = re.match(r"(\d{2})-(\d{2})-(\d{2})$", s)
+    if m:
+        return date(2000 + int(m[3]), int(m[2]), int(m[1]))
+    # DD-MM (no year) — infer year from received_at
+    m = re.match(r"(\d{2})-(\d{2})$", s)
+    if m:
+        day, month = int(m[1]), int(m[2])
+        year = received_at.year
+        if month > received_at.month:
+            year -= 1
+        return date(year, month, day)
+    # "Dow Mon DD YYYY ..." e.g. "Fri Aug 07 2026 23:14:29" (Pluxee credit SMS)
+    m = re.match(r"[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})", s)
+    if m and m[1].upper() in _MONTH_ABB:
+        return date(int(m[3]), _MONTH_ABB[m[1].upper()], int(m[2]))
+    return received_at.date()
+
+
+def _classify(merchant: str | None, narration: str) -> TxnType:
+    """Assign txn_type from merchant/narration keywords."""
+    text = f"{merchant or ''} {narration}".lower()
+    if any(k in text for k in ["groww", "nach", "ach-dr", "sip", "invest", "mutual fund", "indmoney", "gullak"]):
+        return TxnType.investment
+    if any(k in text for k in ["cred club", "credit card payment", "cc payment"]):
+        return TxnType.cc_payment
+    return TxnType.standard
+
+
+def _normalize(raw: str) -> str:
+    """Collapse all whitespace to single spaces for easier regex matching."""
+    return " ".join(raw.split())
+
+
+def _extract_savings_balance(text: str) -> Decimal | None:
+    """
+    Extract the post-transaction available balance from a savings SMS.
+    Matches patterns seen across HDFC, Axis, and Kotak:
+      Avl Bal: INR 5,83,149.17   (Axis)
+      Avl Bal INR 45,000.00      (HDFC)
+      Avail Bal Rs 45,230.10     (Kotak)
+      Available Balance: INR ... (generic)
+    Only called for savings-account patterns — never for CC alerts.
+    """
+    m = re.search(
+        r"(?:avl|avail(?:able)?)\s*\.?\s*bal(?:ance)?[:\s]+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)",
+        text, re.I,
+    )
+    return _amt(m[1]) if m else None
+
+
+# ── Axis Bank ref/merchant extractor ─────────────────────────────────────────
+
+def _axis_ref_merchant(narration: str) -> tuple[str | None, str | None]:
+    """
+    Parse Axis Bank narration strings like:
+      UPI/P2M/515430746283/Amazon Pay Credit C
+      NEFT/MB/AXOMB40002200544/beneficiary
+      IMPS/P2A/515116906555/Meen
+      ACH-DR-Groww-00001SWVKX5JP
+      RD/925050058613538/ARUN SH
+    Returns (txn_ref, merchant).
+    """
+    # UPI: UPI/P2M/{12-digit ref}/{merchant}
+    m = re.search(r"UPI/P2[MAP]/(\d+)/(.+?)(?:\s*$|/)", narration, re.I)
+    if m:
+        return m[1], m[2].strip() or None
+
+    # NEFT: NEFT/{prefix}/{ref}/{merchant} or NEFT/{ref}/{merchant}
+    m = re.search(r"NEFT/(?:[A-Z]+/)?([A-Z0-9]+)/(.+?)(?:\s*$)", narration, re.I)
+    if m:
+        return m[1], m[2].strip() or None
+
+    # IMPS: IMPS/P2A/{ref}/{merchant}
+    m = re.search(r"IMPS/P2[MAP]/(\d+)/(.+?)(?:\s*$)", narration, re.I)
+    if m:
+        return m[1], m[2].strip() or None
+
+    # ACH: ACH-DR-{merchant}-{ref}  or  ACH-CR-{source}-{ref}
+    m = re.search(r"ACH-(?:DR|CR)-([^-\s]+)-(\S+)", narration, re.I)
+    if m:
+        return m[2], m[1].strip() or None
+
+    # RD (Recurring Deposit): RD/{ref}/{name}
+    m = re.search(r"RD/(\w+)/(.+?)(?:\s*$)", narration, re.I)
+    if m:
+        return m[1], m[2].strip() or None
+
+    return None, narration.strip() or None
+
+
+# ── HDFC Bank ─────────────────────────────────────────────────────────────────
+
+def _parse_hdfc(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # 1. CC UPI debit — "Txn Rs.{amt} On HDFC Bank Card {last4} At {vpa} by UPI {ref} On {DD-MM}"
+    #    Covers both single-line and multi-line (normalized).
+    m = re.search(
+        r"Txn Rs\.([\d,]+(?:\.\d+)?)\s+On HDFC Bank Card\s+(\d{4})\s+At\s+(.+?)\s+by UPI\s+(\d+)\s+On\s+(\d{2}-\d{2})",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        return a and ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="debit",
+            txn_date=_date(m[5], received_at),
+            account_last4=m[2], account_kind="cc", bank="hdfc",
+            merchant=m[3].strip(), txn_ref=m[4], description_raw=raw,
+        )
+
+    # 2. CC physical swipe — "Spent Rs.{amt} On HDFC Bank Card {last4} At {merchant} On {YYYY-MM-DD}:..."
+    m = re.search(
+        r"Spent Rs\.([\d,]+(?:\.\d+)?)\s+On HDFC Bank Card\s+(\d{4})\s+At\s+(.+?)\s+On\s+(\d{4}-\d{2}-\d{2})",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        return a and ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="debit",
+            txn_date=_date(m[4], received_at),
+            account_last4=m[2], account_kind="cc", bank="hdfc",
+            merchant=m[3].strip(), txn_ref=None, description_raw=raw,
+        )
+
+    # 3. CC payment received, with ref — "HDFC Bank Cardmember, Online Payment of Rs.{amt}
+    #    vide Ref# {ref} was credited to your card ending {last4} On {DD/MMM/YYYY}..."
+    #    This is the authoritative bank acknowledgment of a payment landing on the card —
+    #    parse it as cc_payment on the card holding itself, not the originating account.
+    #    Needed for payments routed through a third-party app (e.g. Cred): there is no
+    #    "savings-account debit" SMS in that case, since the bank never sees the source
+    #    account — this ack (or the CC statement, eventually) is the only signal at all.
+    m = re.search(
+        r"Online Payment of Rs\.?\s*([\d,]+(?:\.\d+)?)\s+vide Ref#\s*([A-Za-z0-9]+)\s+"
+        r"was credited to your card ending\s+(\d{4})\s+On\s+(\d{2})/([A-Z]{3})/(\d{4})",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        month = _MONTH_ABB.get(m[5].upper())
+        if a and month:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.cc_payment, direction="credit",
+                txn_date=date(int(m[6]), month, int(m[4])),
+                account_last4=m[3], account_kind="cc", bank="hdfc",
+                merchant=None, txn_ref=m[2], description_raw=raw,
+            )
+
+    # 4. CC payment acknowledgment (no ref) — "PAYMENT OF Rs. {amt} RECEIVED TOWARDS YOUR
+    #    CREDIT CARD ENDING WITH {last4} ON {date}.YOUR AVAILABLE LIMIT IS..."
+    # Skip: HDFC sends this as a second, redundant confirmation of the same payment
+    # alongside pattern 3's Ref#-bearing message — without a ref this one can't dedup
+    # against it, so storing it would double-count. If pattern 3 stops covering some
+    # variant, this becomes the only signal and would need its own parse.
+    if re.search(r"RECEIVED TOWARDS YOUR CREDIT CARD", t, re.I):
+        return None
+
+    # 5. Savings NEFT/IMPS credit — "INR {amt} deposited in HDFC Bank A/c XX{last4} on {date} for {narration}"
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+deposited in HDFC Bank A/c XX(\d{4})\s+on\s+(\S+)\s+for\s+(.+?)(?:\.Avl|$)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[4].strip()
+        # Extract UTR if present e.g. UTIBN62025052831267474
+        ref_m = re.search(r"UTR[N]?([A-Z0-9]+)", narration, re.I)
+        txn_ref = ref_m.group(0) if ref_m else None
+        return ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="credit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="savings", bank="hdfc",
+            merchant=None, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    return None
+
+
+# ── Axis Bank ─────────────────────────────────────────────────────────────────
+
+def _parse_axis(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # 1. CC card swipe — "Card no. XX{last4} INR {amt} {DD-MM-YY} {HH:MM:SS} {merchant} Avl Lmt..."
+    m = re.search(
+        r"Card no\. XX(\d{4})\s+INR\s+([\d,]+(?:\.\d+)?)\s+(\d{2}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\s+(.+?)\s+Avl Lmt",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[2])
+        return a and ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="debit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[1], account_kind="cc", bank="axis",
+            merchant=m[4].strip(), txn_ref=None, description_raw=raw,
+        )
+
+    # 1b. CC card swipe (alternate wording) — "Spent INR {amt} Axis Bank Card no.
+    #     XX{last4} {DD-MM-YY} {HH:MM:SS} IST {merchant} Avl Limit: INR {limit}
+    #     Not you? SMS BLOCK {last4} to {number}"
+    m = re.search(
+        r"Spent INR\s+([\d,]+(?:\.\d+)?)\s+Axis Bank Card no\. XX(\d{4})\s+"
+        r"(\d{2}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\s+IST\s+(.+?)\s+Avl Limit",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        return a and ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="debit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="cc", bank="axis",
+            merchant=m[4].strip(), txn_ref=None, description_raw=raw,
+        )
+
+    # 2. CC payment received — "Payment of INR {amt} has been received towards your Axis
+    #    Bank Credit Card [no.] XX{last4} [on {date}]."
+    #    Parsed as cc_payment on the card holding — needed for payments routed through a
+    #    third-party app (e.g. Cred), where there's no originating-account debit SMS at
+    #    all for this system to see; this bank ack is the only signal.
+    #    NOTE: built from a remembered phrase + the Axios rules.json hint for this bank,
+    #    not a verified real sample — re-check against an actual message if it doesn't match.
+    m = re.search(
+        r"Payment of (?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+has been received towards your "
+        r"Axis Bank Credit Card\s*(?:no\.?|number)?\s*[Xx]*(\d{4})(?:\s+on\s+(\S+))?",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.cc_payment, direction="credit",
+                txn_date=_date(m[3], received_at) if m[3] else received_at.date(),
+                account_last4=m[2], account_kind="cc", bank="axis",
+                merchant=None, txn_ref=None, description_raw=raw,
+            )
+
+    # 3. Savings debited (inline) — "INR {amt} debited A/c no. XX{last4} {DD-MM-YY}, {time} {narration} Not you?"
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+debited\s+A/c no\. XX(\d{4})\s+(\d{2}-\d{2}-\d{2}),?\s+[\d:]+\s*(?:IST\s+)?(.+?)(?:\s+Not you|\s*$)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[4].strip().rstrip("-").strip()
+        txn_ref, merchant = _axis_ref_merchant(narration)
+        return ParsedSMS(
+            amount=a, txn_type=_classify(merchant, narration), direction="debit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="savings", bank="axis",
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    # 4. Savings debited (multiline/Debit prefix) — "Debit INR {amt} Axis Bank A/c XX{last4} {DD-MM-YY} {time} {narration} WhatsApp BAL..."
+    m = re.search(
+        r"Debit INR\s+([\d,]+(?:\.\d+)?)\s+Axis Bank A/c XX(\d{4})\s+(\d{2}-\d{2}-\d{2})\s+[\d:]+\s+(.+?)(?:\s+WhatsApp BAL|\s+Not You|\s*$)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[4].strip()
+        txn_ref, merchant = _axis_ref_merchant(narration)
+        return ParsedSMS(
+            amount=a, txn_type=_classify(merchant, narration), direction="debit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="savings", bank="axis",
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    # 5. Savings credited (single-line Info format) — "INR {amt} credited to A/c no. XX{last4} on {date} at {time} IST. Info - {narration}."
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+credited to A/c no\. XX(\d{4})\s+on\s+(\d{2}-\d{2}-\d{2})\s+at\s+[\d:]+\s+IST\.\s+Info\s*-\s*(.+?)(?:\.\s*Chk Bal|\s*$)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[4].strip()
+        txn_ref, merchant = _axis_ref_merchant(narration)
+        return ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="credit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="savings", bank="axis",
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    # 6. Savings credited (multiline) — "INR {amt} credited A/c no. XX{last4} {date}, {time} {narration} - Axis Bank"
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+credited\s+A/c no\. XX(\d{4})\s+(\d{2}-\d{2}-\d{2}),?\s+[\d:]+\s*(?:IST\s+)?(.+?)\s*-\s*Axis Bank",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[4].strip()
+        txn_ref, merchant = _axis_ref_merchant(narration)
+        return ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="credit",
+            txn_date=_date(m[3], received_at),
+            account_last4=m[2], account_kind="savings", bank="axis",
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    # 7. Mandate/UPI debit (no account number) — "Your A/c has been debited towards {merchant}
+    #    for INR {amt} on {DD-MM-YY}. {vpa} - Axis Bank"
+    #    Sent for recurring mandates processed via UPI rails (e.g. Gullak Money, INDmoney).
+    #    The VPA is the merchant's fixed UPI address, NOT unique per transaction (two same-day
+    #    debits to the same merchant share the same VPA), so txn_ref=None and composite
+    #    (account, date, amount) dedup applies. No account number appears in the SMS; account
+    #    resolution uses institution="axis" in resolve_account to disambiguate.
+    m = re.search(
+        r"Your A/c has been debited towards (.+?) for INR ([\d,]+(?:\.\d+)?)\s+on\s+(\d{2}-\d{2}-\d{2})\.\s+\S+\s*-\s*Axis Bank",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[2])
+        if a:
+            merchant = m[1].strip()
+            return ParsedSMS(
+                amount=a, txn_type=_classify(merchant, t), direction="debit",
+                txn_date=_date(m[3], received_at),
+                account_last4="", account_kind="savings", bank="axis",
+                merchant=merchant, txn_ref=None, description_raw=raw,
+            )
+
+    # 8. NACH debit confirmation — "NACH debit towards {merchant} for INR {amt} with UMRN {umrn} ... A/c no. XX{last4} today"
+    # Skip: this is a redundant processing confirmation. The actual debit is already
+    # captured by the per-transaction "Debit INR ... ACH-DR-{merchant}-{ref}" alert
+    # (pattern #4), which carries a UNIQUE ref. The only identifier here is the UMRN —
+    # a mandate id that repeats on every monthly auto-debit (see
+    # parsers/reference.py::_NON_UNIQUE_REF_TYPES), so it cannot dedup against the alert
+    # and, if stored as txn_ref, falsely collapses every month's SIP into one row.
+    if re.search(r"NACH debit towards\s+.+?\s+with UMRN\s+\S+", t, re.I):
+        return None
+
+    # 9. Savings debited (alternate format, 4-digit year, narration before date) —
+    #    "INR {amt} debited from A/c no. XX{digits} on {narration} {DD-MM-YYYY} {HH:MM:SS} IST"
+    #    Account may be XX + 6 digits (XX390129); extract last 4.
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+debited\s+from\s+A/c no\. XX\d*(\d{4})\s+on\s+(.+?)\s+(\d{2}-\d{2}-\d{4})\s+\d{2}:\d{2}:\d{2}",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        narration = m[3].strip()
+        txn_ref, merchant = _axis_ref_merchant(narration)
+        return ParsedSMS(
+            amount=a, txn_type=_classify(merchant, narration), direction="debit",
+            txn_date=_date(m[4], received_at),
+            account_last4=m[2], account_kind="savings", bank="axis",
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    return None
+
+
+# ── CC statement-generated SMS (bill reminders, not transactions) ─────────────
+# Separate from parse_sms()/ParsedSMS: these carry a billing summary (total/min
+# due, due date), not a single transaction, so they feed StatementSummary →
+# upsert_bill instead of match_or_insert. See api/routes/v1/ingest.py::ingest_sms.
+
+def parse_statement_sms(raw: str, sender: str, received_at: datetime) -> StatementSummary | None:
+    """
+    Parse a CC statement-generated SMS into a StatementSummary for bill creation.
+    Only Axis's variant carries enough data (total/min due, due date) to act on —
+    HDFC's "Statement Generated" SMS is link-only with no amount anywhere in it,
+    so it's left unparsed here; the real bill data for HDFC already arrives via
+    the CC PDF email (hdfc_cc_pdf.py / hdfc_cc_csv.py statement_summary()).
+    """
+    s = sender.lower()
+    if "axisbk" in s:
+        return _parse_axis_statement_sms(raw, received_at)
+    return None
+
+
+def _parse_axis_statement_sms(raw: str, received_at: datetime) -> StatementSummary | None:
+    t = _normalize(raw)
+    # "Your statement for Axis Bank Credit Card no. XX5184 is generated.
+    #  Due on: 01-08-26 Total amt: INR Dr. 1323.1 Min amt due: INR Dr. 100.00
+    #  Pay at axis.bank.in/ccpaynow" — arrives as a multi-part SMS; the amount/
+    # due-date fields are all in the first part, so a truncated "Pay at..." tail
+    # doesn't matter. "Dr." (debit, i.e. amount owed) is an optional prefix on
+    # zero-or-more of the two amounts — strip it, the figures are already
+    # unsigned "amount owed" values.
+    m = re.search(
+        r"Your statement for Axis Bank Credit Card no\. XX(\d{4}) is generated\.\s+"
+        r"Due on:\s*(\d{2}-\d{2}-\d{2})\s+"
+        r"Total amt:\s*INR\s*(?:Dr\.\s*)?([\d,]+(?:\.\d+)?)\s+"
+        r"Min amt due:\s*INR\s*(?:Dr\.\s*)?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if not m:
+        return None
+    total = _amt(m[3])
+    if total is None:
+        return None
+    return StatementSummary(
+        total_due=total,
+        min_due=_amt(m[4]),
+        due_date=_date(m[2], received_at),
+        statement_period="",
+        last4=m[1],
+    )
+
+
+# ── Kotak Bank ────────────────────────────────────────────────────────────────
+
+def _parse_kotak(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # UPI payment — "Sent Rs.{amt} from Kotak Bank AC X{last4} to {vpa} on {date}.UPI Ref {ref}."
+    # Also seen: "A/c" instead of "AC", and a space before "UPI Ref" instead of none.
+    m = re.search(
+        r"Sent Rs\.([\d,]+(?:\.\d+)?)\s+from Kotak Bank A/?C X(\d{4})\s+to\s+(.+?)\s+on\s+(\d{2}-\d{2}-\d{2})\.\s*UPI Ref\s+(\d+)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        return a and ParsedSMS(
+            amount=a, txn_type=TxnType.standard, direction="debit",
+            txn_date=_date(m[4], received_at),
+            account_last4=m[2], account_kind="savings", bank="kotak",
+            merchant=m[3].strip(), txn_ref=m[5], description_raw=raw,
+            available_balance=_extract_savings_balance(t),
+        )
+
+    return None
+
+
+# ── Pluxee (meal wallet) ──────────────────────────────────────────────────────
+# Sender contains "pluxee" across several DLT header prefixes (JM-/JD-/VM-/TX-/
+# VD-/VA-Pluxee-S). Unlike bank cards, the wallet has no bank/account context —
+# account_kind="wallet" resolves by (last4, "wallet") when a card number is
+# present, else by institution="Pluxee" alone (see account_resolver.py).
+
+def _parse_pluxee(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # Credit — "Your Pluxee Card has been successfully credited with Rs.{amt}
+    # towards Meal Wallet on {Dow Mon DD YYYY HH:MM:SS}. Your current Meal
+    # Wallet balance is Rs.{bal}."
+    # A meal-wallet credit is an employer benefit with no matching outflow
+    # elsewhere in the ledger (unlike a self-funded wallet top-up) — kept as
+    # a normal standard credit rather than txn_type=transfer, so it counts
+    # toward income/net-worth like a salary credit does.
+    m = re.search(
+        r"Pluxee Card has been successfully credited with Rs\.?([\d,]+(?:\.\d+)?)\s+"
+        r"towards Meal Wallet on\s+(.+?)\.\s*Your current Meal Wallet balance is Rs\.?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.standard, direction="credit",
+                txn_date=_date(m[2], received_at),
+                account_last4="", account_kind="wallet", bank="Pluxee",
+                merchant=None, txn_ref=extract_reference_value(t), description_raw=raw,
+                available_balance=_amt(m[3]),
+            )
+
+    # Debit — "Rs. {amt} spent from Pluxee Meal wallet, card no.xx{last4} on
+    # {D-M-YYYY} {H:M:S} at {merchant} . Avl bal Rs.{bal}. Not you call ..."
+    # card no. is sometimes blank in real samples — last4 falls back to "".
+    m = re.search(
+        r"Rs\.?\s*([\d,]+(?:\.\d+)?)\s+spent from Pluxee\s+Meal wallet,\s*card no\.?\s*"
+        r"(?:xx)?(\d{0,4})\s+on\s+([\d-]+)\s+[\d:]+\s+at\s+(.+?)\s*\.\s*Avl bal Rs\.?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.standard, direction="debit",
+                txn_date=_date(m[3], received_at),
+                account_last4=m[2], account_kind="wallet", bank="Pluxee",
+                merchant=m[4].strip(), txn_ref=extract_reference_value(t), description_raw=raw,
+                available_balance=_amt(m[5]),
+            )
+
+    return None
+
+
+# ── Amazon Pay Balance (via Juspay SMS gateway) ────────────────────────────────
+# Sender contains "juspay" (CP-JUSPAY / AX-JUSPAY in real samples, with and
+# without a "-S" DLT suffix). No date or account identifier appears in the
+# message at all — txn_date falls back to received_at, and account resolution
+# is institution-only ("Amazon Pay", no last4). Debit-only: no load/top-up SMS
+# format has been observed via this gateway, so the wallet's balance still
+# tracks correctly via available_balance but top-ups themselves won't appear
+# as separate ledger entries. Two real wordings for the balance figure exist
+# ("Updated Balance: RsX" and "Updated Balance is RsX") — both handled.
+
+def _parse_amazonpay_balance(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    m = re.search(
+        r"Payment of Rs\.?\s*([\d,]+(?:\.\d+)?)\s+using Apay Balance successful at\s+"
+        r"(.+?)\.\s*Updated Balance\s*(?:is|:)\s*Rs\.?\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if not m:
+        return None
+    a = _amt(m[1])
+    if not a:
+        return None
+    return ParsedSMS(
+        amount=a, txn_type=TxnType.standard, direction="debit",
+        txn_date=received_at.date(),
+        account_last4="", account_kind="wallet", bank="Amazon Pay",
+        merchant=m[2].strip(), txn_ref=extract_reference_value(t), description_raw=raw,
+        available_balance=_amt(m[3]),
+    )
+
+
+# ── Airtel Wallet ───────────────────────────────────────────────────────────────
+# Sender contains "airbnk". A toll/FASTag payment format also exists in real
+# data but the only sample captured was truncated by a 160-char diagnostic
+# preview — not built blind. No date in any of these formats → falls back to
+# received_at, same as Amazon Pay Balance.
+
+def _parse_airtel_wallet(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # Credit — "Hello! You have added Rs.{amt} in your Airtel Payments Bank
+    # wallet. Avl Bal Rs.{bal}. Txn ID. {id}..." — this is a self-funded top-up
+    # (from the user's own bank account, same as Amazon Pay Wallet reload),
+    # not new money, so it's a transfer and stays excluded from spend/income —
+    # unlike Pluxee's employer-funded meal credit, which counts as income.
+    m = re.search(
+        r"You have added Rs\.?\s*([\d,]+(?:\.\d+)?)\s+in your Airtel Payments Bank wallet\.\s*"
+        r"Avl Bal Rs\.?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.transfer, direction="credit",
+                txn_date=received_at.date(),
+                account_last4="", account_kind="wallet", bank="Airtel",
+                merchant=None, txn_ref=extract_reference_value(t), description_raw=raw,
+                available_balance=_amt(m[2]),
+            )
+
+    # Debit — "You have successfully done a Airtel Postpaid bill payment for
+    # {phone} of Rs.{amt} from Wallet {phone}. Avl bal Rs.{bal}"
+    m = re.search(
+        r"Airtel Postpaid bill payment for\s+(\S+)\s+of Rs\.?([\d,]+(?:\.\d+)?)\s+"
+        r"from Wallet\s+\S+\.?\s*Avl bal Rs\.?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[2])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.standard, direction="debit",
+                txn_date=received_at.date(),
+                account_last4="", account_kind="wallet", bank="Airtel",
+                merchant=f"Airtel Postpaid ({m[1]})", txn_ref=extract_reference_value(t), description_raw=raw,
+                available_balance=_amt(m[3]),
+            )
+
+    # Debit — generic merchant payment: "You have made a payment to {merchant}
+    # of Rs.{amt} from Wallet {phone} Avl Bal Rs.{bal}. Tnx ID {id}..."
+    m = re.search(
+        r"You have made a payment to\s+(.+?)\s+of Rs\.?([\d,]+(?:\.\d+)?)\s+"
+        r"from Wallet\s+\S+\s+Avl Bal Rs\.?([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[2])
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=TxnType.standard, direction="debit",
+                txn_date=received_at.date(),
+                account_last4="", account_kind="wallet", bank="Airtel",
+                merchant=m[1].strip(), txn_ref=extract_reference_value(t), description_raw=raw,
+                available_balance=_amt(m[3]),
+            )
+
+    return None
+
+
+# ── Axios rules fallback ──────────────────────────────────────────────────────
+# Used when the hand-written parser returns None.
+# Loads data/sms-ref-data/rules.json and tries all transaction patterns for
+# the matching bank. Extracts: amount, pan, date, merchant, txn_ref.
+
+_RULES_PATH = Path(__file__).parent.parent / "data" / "sms-ref-data" / "rules.json"
+
+_SENDER_BANK_MAP = {
+    "hdfcbk": "HDFC Bank",
+    "axisbk": "Axis Bank",
+    "kotakb": "Kotak Mahindra Bank",
+}
+
+
+@lru_cache(maxsize=1)
+def _load_axios_rules() -> dict:
+    if not _RULES_PATH.exists():
+        return {}
+    with open(_RULES_PATH) as f:
+        data = json.load(f)
+    index: dict = {}
+    for rule in data.get("rules", []):
+        name = rule.get("full_name", "")
+        txn_patterns = [p for p in rule.get("patterns", []) if p.get("sms_type") == "transaction"]
+        if txn_patterns:
+            index[name] = txn_patterns
+    return index
+
+
+def _axios_fallback(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
+    rules = _load_axios_rules()
+    if not rules:
+        return None
+    bank_key = next((k for k in _SENDER_BANK_MAP if k in sender.lower()), None)
+    if not bank_key:
+        return None
+    rule_name = _SENDER_BANK_MAP[bank_key]
+    bank_short = bank_key.replace("bk", "")
+    t = _normalize(raw)
+
+    for p in rules.get(rule_name, []):
+        try:
+            m = re.search(p["regex"], t)
+        except re.error:
+            continue
+        if not m:
+            continue
+        fields = p.get("data_fields", {})
+
+        # amount
+        amt_f = fields.get("amount", {})
+        gid = amt_f.get("group_id", -1) if isinstance(amt_f, dict) else -1
+        if gid <= 0 or gid > len(m.groups()):
+            continue
+        a = _amt(m.group(gid))
+        if not a:
+            continue
+
+        # direction
+        tt = fields.get("transaction_type", {})
+        if isinstance(tt, dict) and tt.get("type"):
+            direction = "debit" if "debit" in str(tt["type"]).lower() else "credit"
+        elif isinstance(tt, dict) and tt.get("group_id", -1) > 0:
+            g = m.group(tt["group_id"]) or ""
+            direction = "debit" if "debit" in g.lower() else "credit"
+        else:
+            continue
+
+        # pan → last4
+        pan_f = fields.get("pan", {})
+        pan_gid = pan_f.get("group_id", -1) if isinstance(pan_f, dict) else -1
+        if pan_gid <= 0 or pan_gid > len(m.groups()):
+            continue
+        pan_raw = (m.group(pan_gid) or "").strip()
+        last4 = pan_raw[-4:] if len(pan_raw) >= 4 else None
+        if not last4:
+            continue
+
+        # date
+        date_f = fields.get("date", {})
+        date_gid = date_f.get("group_id", -1) if isinstance(date_f, dict) else -1
+        txn_date = received_at.date()
+        if 0 < date_gid <= len(m.groups()):
+            ds = (m.group(date_gid) or "").strip()
+            if ds:
+                txn_date = _date(ds, received_at)
+
+        # merchant (pos)
+        pos_f = fields.get("pos", {})
+        pos_gid = pos_f.get("group_id", -1) if isinstance(pos_f, dict) else -1
+        merchant = None
+        if 0 < pos_gid <= len(m.groups()):
+            merchant = (m.group(pos_gid) or "").strip() or None
+
+        # txn_ref (network_reference_id)
+        nref_f = fields.get("network_reference_id", {})
+        nref_gid = nref_f.get("group_id", -1) if isinstance(nref_f, dict) else -1
+        txn_ref = None
+        if 0 < nref_gid <= len(m.groups()):
+            txn_ref = (m.group(nref_gid) or "").strip() or None
+
+        account_kind = "cc" if "credit" in p.get("account_type", "").lower() else "savings"
+
+        return ParsedSMS(
+            amount=a, txn_type=_classify(merchant, raw),
+            direction=direction, txn_date=txn_date,
+            account_last4=last4, account_kind=account_kind, bank=bank_short,
+            merchant=merchant, txn_ref=txn_ref, description_raw=raw,
+        )
+    return None

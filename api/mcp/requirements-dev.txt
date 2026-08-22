@@ -1,0 +1,12 @@
+# Test-only deps for api/mcp/tests/ — NOT installed into the deployed
+# mcp-oauth sidecar image (infra/docker/mcp.Dockerfile uses
+# requirements-server.txt only). Run via:
+#   api/mcp/.venv/bin/pip install -r api/mcp/requirements-dev.txt
+#   api/mcp/.venv/bin/pytest api/mcp/tests/
+# Kept out of the main tests/ tree deliberately: this suite exercises
+# api/mcp/oauth_provider.py, which imports the `mcp` SDK — not installed
+# (and must not be) in the main api/.venv used by `make test`/`test-local`,
+# see docs/ctx/mcp.md.
+-r requirements-server.txt
+pytest==8.3.4
+pytest-asyncio==0.24.0

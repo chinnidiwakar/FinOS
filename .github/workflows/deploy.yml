@@ -1,0 +1,31 @@
+name: Deploy
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      VPS_DIR: /opt/finos
+      VPS_COMPOSE: docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.prod.yml
+    steps:
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Deploy to VPS
+        run: |
+          ssh "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" "
+            set -e
+            cd $VPS_DIR
+            git pull --ff-only origin main
+            $VPS_COMPOSE build
+            $VPS_COMPOSE up -d
+            $VPS_COMPOSE exec -T api alembic upgrade head
+            $VPS_COMPOSE exec -T api python scripts/replay_skipped_sms.py
+            $VPS_COMPOSE exec -T api python scripts/replay_skipped_emails.py --limit 500
+          "

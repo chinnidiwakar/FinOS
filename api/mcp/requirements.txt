@@ -1,0 +1,8 @@
+# Isolated venv (api/mcp/.venv) — deliberately NOT part of api/requirements.txt.
+# The `mcp` SDK pulls in a starlette/pydantic version newer than FastAPI 0.115.5
+# tolerates (starlette<0.42 pinned by fastapi vs. starlette>=0.49 pulled in by
+# sse-starlette); mixing them into one venv breaks the API. This server is a
+# pure HTTP client of the already-running FastAPI app (see server.py) so it
+# never imports anything from api/*, and doesn't need to share an environment.
+mcp[cli]==1.28.1
+httpx==0.28.1

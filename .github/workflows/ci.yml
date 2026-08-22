@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            android:
+              - 'android-app/finos-kmp/**'
+
+  api-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: finos_test
+          POSTGRES_USER: finos
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U finos -d finos_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+asyncpg://finos:postgres@localhost:5432/finos_test
+      TEST_DATABASE_URL: postgresql+asyncpg://finos:postgres@localhost:5432/finos_test
+      REDIS_URL: redis://localhost:6379/0
+      SECRET_KEY: ci_placeholder_secret_key_not_used_in_prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r api/requirements.txt -r parsers/requirements.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: pytest tests/
+
+  data-validation:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: finos
+          POSTGRES_USER: finos
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U finos -d finos"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+asyncpg://finos:postgres@localhost:5432/finos
+      # Required by api.core.config.Settings (imported transitively via
+      # migrations/env.py) even though this job never talks to Redis or
+      # issues sessions — pydantic-settings has no defaults for these.
+      REDIS_URL: redis://localhost:6379/0
+      SECRET_KEY: ci_placeholder_secret_key_not_used_in_prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r api/requirements.txt -r parsers/requirements.txt
+
+      - name: Apply migrations to a fresh database
+        run: alembic upgrade head
+
+      # A separate, freshly-migrated database (not the api-tests job's, which
+      # pytest's per-test Base.metadata.drop_all/create_all churns through
+      # and leaves empty at the end) — this validates the real Alembic schema
+      # instead: migration head matches disk, expected tables/views/columns
+      # exist, and validate_data.py's invariant checks run cleanly. Wired
+      # after the 2026-07-08 audit found this tooling existed (make
+      # validate-strict) but nothing in CI ever called it.
+      - name: Validate schema + data integrity (--strict)
+        run: bash scripts/validate.sh --strict --db-url="${DATABASE_URL}"
+
+  web-typecheck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+
+      - name: Type check
+        run: npm run type-check
+
+      - name: Lint
+        run: npm run lint
+
+  android-build:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app/finos-kmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug APK + run shared module unit tests
+        run: ./gradlew :androidApp:assembleDebug :shared:testDebugUnitTest

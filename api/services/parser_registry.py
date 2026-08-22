@@ -1,0 +1,42 @@
+from pathlib import Path
+
+from parsers.axis_cc_pdf import AxisCCPDFParser
+from parsers.axis_cc_xlsx import AxisCCXLSXParser
+from parsers.axis_relationship_statement_pdf import AxisRelationshipStatementPDFParser
+from parsers.axis_savings import AxisSavingsParser
+from parsers.axis_savings_csv import AxisSavingsCSVParser
+from parsers.base import BaseParser
+from parsers.hdfc_cc_csv import HdfcCCCSVParser
+from parsers.hdfc_cc_pdf import HdfcCCPDFParser
+from parsers.hdfc_combined_statement_pdf import HdfcCombinedStatementPDFParser
+from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
+from parsers.icici_cc_pdf import IciciCCPDFParser
+from parsers.kotak_savings_pdf import KotakSavingsPDFParser
+from parsers.sbi_savings_pdf import SbiSavingsPDFParser
+from parsers.uco_savings_pdf import UcoBankSavingsPDFParser
+
+PARSERS: list[type[BaseParser]] = [
+    IciciCCPDFParser,
+    AxisCCPDFParser,
+    HdfcCCPDFParser,
+    AxisSavingsParser,
+    AxisSavingsCSVParser,
+    HdfcSavingsTXTParser,
+    AxisCCXLSXParser,
+    HdfcCCCSVParser,
+    SbiSavingsPDFParser,
+    UcoBankSavingsPDFParser,
+    KotakSavingsPDFParser,
+    HdfcCombinedStatementPDFParser,
+    AxisRelationshipStatementPDFParser,
+]
+
+
+def find_parser(file_path: Path, password: str | None = None) -> BaseParser | None:
+    for cls in PARSERS:
+        try:
+            if cls.detect(file_path, password=password):
+                return cls(password=password)
+        except Exception:
+            pass
+    return None

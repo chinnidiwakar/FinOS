@@ -1,0 +1,13 @@
+# Phase 1 sidecar (infra/docker/mcp.Dockerfile, the `mcp-oauth` compose
+# service) — extends the base Phase 0 requirements.txt with what's needed to
+# run the OAuth-authorization-server HTTP transport and reuse api.repos.*
+# directly (verified fastapi-free at runtime, see docs/plans/mcp-server.md).
+# Kept separate from requirements.txt so Phase 0's laptop-side stdio venv
+# stays lightweight and untouched by this work.
+-r requirements.txt
+uvicorn==0.32.1
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+pydantic-settings==2.6.1
+cryptography==48.0.0
+redis[hiredis]==5.2.0

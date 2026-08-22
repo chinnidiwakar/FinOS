@@ -1,0 +1,89 @@
+from datetime import date, time
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from api.models.transactions import TxnType
+
+
+class TransactionRead(BaseModel):
+    model_config = {"from_attributes": True}
+    id: UUID
+    txn_date: date
+    txn_time: time | None
+    amount: Decimal
+    txn_type: TxnType
+    description_raw: str
+    merchant_clean: str | None
+    txn_ref: str | None
+    category: str | None
+    user_category: str | None
+    notes: str | None
+    account_id: UUID
+    source: str
+    confidence: str
+    is_pending: bool
+    observation_count: int
+    needs_review: bool
+
+
+class PaginatedTransactions(BaseModel):
+    items: list[TransactionRead]
+    total: int
+    page: int
+    page_size: int
+
+
+class CategoryUpdate(BaseModel):
+    user_category: str
+    # When the user sets category to "Transfer" or "Credit Card Payment",
+    # automatically sync txn_type so analytics excludes it correctly.
+
+
+class NoteUpdate(BaseModel):
+    notes: str | None
+
+
+# Maps user-facing category names → txn_type values that should be auto-set.
+# These are the categories that drive analytics exclusion (see EXCLUDED_FROM_SPEND):
+# money tagged with one of these must NOT be counted as spend/income.
+CATEGORY_TO_TXN_TYPE: dict[str, TxnType] = {
+    "Transfer":             TxnType.transfer,
+    "Credit Card Payment":  TxnType.cc_payment,
+    "Investments":          TxnType.investment,
+}
+
+# Categories that are deliberately ambiguous — they don't imply anything about
+# whether the money is spend, so we keep whatever txn_type the ingest parser
+# guessed rather than forcing it back to `standard`.
+_AMBIGUOUS_CATEGORIES = {None, "Other"}
+
+
+def resolve_txn_type(category: str | None, current: TxnType) -> TxnType:
+    """Derive the analytics `txn_type` from a transaction's *effective* category.
+
+    Single source of truth so the category a user sees can never disagree with
+    the txn_type analytics filter on (the old bug: "Investments" stayed
+    txn_type=standard and leaked into Expenses).
+
+    - A category that maps to a structural type (Transfer / Credit Card Payment /
+      Investments) always wins → keeps it out of spend/income.
+    - Any other concrete spend category resets a stale structural type back to
+      `standard` → fixes the "sticky txn_type" bug where a mis-tagged transfer
+      stayed excluded from spend forever after being re-categorized.
+    - Ambiguous/empty categories (None, "Other") preserve the ingest-time guess
+      from the SMS/email/statement parser.
+    """
+    if category in CATEGORY_TO_TXN_TYPE:
+        return CATEGORY_TO_TXN_TYPE[category]
+    if category in _AMBIGUOUS_CATEGORIES:
+        return current
+    return TxnType.standard
+
+
+class UploadResult(BaseModel):
+    filename: str
+    parser: str
+    inserted: int
+    skipped: int

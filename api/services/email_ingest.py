@@ -1,0 +1,935 @@
+"""
+Gmail email ingest service.
+
+Polls Gmail every ~5 minutes (registered in api/main.py lifespan).
+For each unseen bank transaction alert:
+  1. Parse with parsers/email_parser.py → resolve account → match_or_insert
+  2. For statement PDF attachments → download → ingest_statement_file
+  3. Record gmail_msg_id in email_messages table (idempotency)
+  4. Label the message finos/processed (or finos/error)
+
+The poller is silently disabled if GMAIL_REFRESH_TOKEN is not set.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.models.holdings import Holding
+from api.repos.bills import upsert_bill
+from api.services.account_resolver import resolve_account
+from api.services.bills import reconcile_bills, settle_bill_by_account
+from api.services.categorization import apply_rules_to_txn
+from api.services.gmail_client import PROCESSED_LABEL, ERROR_LABEL, GmailClient
+from api.services.ingest_log import record_event
+from api.services.matcher import Candidate, match_or_insert
+from parsers.bill_email_parser import (
+    BillNotice,
+    extract_html_body,
+    parse_airtel_bill_email,
+    parse_airtel_receipt_amount,
+    parse_amazonpay_bill_email,
+)
+from parsers.email_parser import ParsedEmail, parse_email_raw, extract_email_body
+from parsers.sms_parser import _classify
+
+logger = logging.getLogger(__name__)
+
+# Scheduled poller query — only known bank-alert/statement senders, last 3 days (efficient)
+_POLL_QUERY = (
+    "from:(alerts@hdfcbank.bank.in OR alerts@axis.bank.in OR AxisBank.Alerts@axis.bank.in"
+    " OR statements@axis.bank.in OR cc.statements@axis.bank.in"
+    " OR Emailstatements.cards@hdfcbank.bank.in"
+    " OR credit_cards@icici.bank.in OR cards@icici.bank.in"
+    " OR services@custcomm.icicibank.com OR services@customer.icici.bank.in"
+    " OR services@customercomm.icicibank.com OR services@custcomm.icici.bank.in"
+    " OR scapiacards@federalbank.co.in"
+    " OR donotreply@camsonline.com"
+    " OR no-reply@amazonpay.in OR ebill@airtel.com OR update@airtel.com)"
+    " -label:finos/processed"
+    " newer_than:3d"
+)
+
+# Manual "Sync now" discovery query — domain-scoped, 1 year window.
+# Add bank/card domains here to pick up emails from senders not yet in
+# _POLL_QUERY. Unknown senders land as 'skipped' in the activity log
+# with raw body, making parser gaps visible and actionable.
+_DISCOVERY_DOMAINS = [
+    # --- Confirmed from real email samples ---
+    "@hdfcbank.bank.in",        # HDFC alerts (confirmed in parser)
+    "@axis.bank.in",            # Axis alerts (confirmed in parser)
+    "@axisbankmail.in",         # Axis marketing/alert mailer domain
+    "@axisbankmail.com",        # Axis alternate mailer
+    "@alerts.sbi.co.in",       # SBI (confirmed via SBI official Twitter)
+
+    # --- RBI .bank.in mandate (Oct 2025 deadline) — likely active ---
+    "@sbi.bank.in",
+    "@icici.bank.in",
+    "@kotak.bank.in",
+    "@indusind.bank.in",
+    "@yesbank.bank.in",
+    "@idfcfirstbank.bank.in",
+    "@federalbank.bank.in",
+    "@pnb.bank.in",
+    "@canarabank.bank.in",
+    "@unionbank.bank.in",
+    "@bankofbaroda.bank.in",
+    "@bob.bank.in",
+    "@hsbc.bank.in",
+    "@sc.bank.in",              # Standard Chartered
+    "@rbl.bank.in",
+    "@aubank.bank.in",          # AU Small Finance Bank
+    "@equitasbank.bank.in",
+
+    # --- Legacy / pre-mandate domains (still in use during transition) ---
+    "@icicibank.com",
+    "@kotak.com",
+    "@sc.com",                  # Standard Chartered legacy
+    "@indusind.com",
+    "@yesbank.in",
+    "@idfcfirstbank.com",
+    "@federalbank.co.in",
+    "@pnb.co.in",
+    "@hsbc.co.in",
+
+    # --- Fintechs / neo-banks ---
+    "@jupiter.money",
+    "@fampay.in",
+    "@niyo.co",
+    "@onecard.app",
+    "@go-scapia.com",
+    "@slicepay.in",
+]
+# Known marketing/non-transaction senders detected via parser-gap analysis.
+# Excluded from the discovery query so they don't clog the activity log.
+# Add senders here when the gap detector consistently classifies them as "noise".
+_NOISE_SENDERS = [
+    "information@hdfcbank.bank.in",
+    "information@mailers.hdfcbank.bank.in",
+]
+
+_DISCOVERY_QUERY = (
+    "from:(" + " OR ".join(_DISCOVERY_DOMAINS) + ")"
+    + (" -from:(" + " OR ".join(_NOISE_SENDERS) + ")" if _NOISE_SENDERS else "")
+    + " -label:finos/processed"
+    + " newer_than:365d"
+)
+
+# File extensions that statement parsers support
+_PDF_EXTS = {".pdf", ".csv", ".xlsx", ".txt"}
+
+
+async def _is_processed(db: AsyncSession, gmail_msg_id: str, person_id: UUID) -> bool:
+    res = await db.execute(
+        text(
+            "SELECT 1 FROM email_messages "
+            "WHERE gmail_msg_id = :id AND person_id = :pid LIMIT 1"
+        ),
+        {"id": gmail_msg_id, "pid": str(person_id)},
+    )
+    return res.first() is not None
+
+
+async def _record(
+    db: AsyncSession,
+    gmail_msg_id: str,
+    person_id: UUID,
+    status: str,
+    txn_id: UUID | None = None,
+    error: str | None = None,
+    received_at: datetime | None = None,
+    sender: str | None = None,
+    subject: str | None = None,
+) -> None:
+    await db.execute(
+        text("""
+            INSERT INTO email_messages
+                (gmail_msg_id, person_id, status, txn_id, error, received_at,
+                 sender, subject, processed_at)
+            VALUES
+                (:mid, :pid, :status, :tid, :error, :rat, :sender, :subject, now())
+            ON CONFLICT (person_id, gmail_msg_id) DO NOTHING
+        """),
+        {
+            "mid": gmail_msg_id,
+            "pid": str(person_id),
+            "status": status,
+            "tid": str(txn_id) if txn_id else None,
+            "error": error,
+            "rat": received_at,
+            "sender": sender,
+            "subject": subject,
+        },
+    )
+    await db.commit()
+
+
+def _parse_received_at(header_date: str | None) -> datetime:
+    if not header_date:
+        return datetime.utcnow()
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(header_date).replace(tzinfo=None)
+    except Exception:
+        return datetime.utcnow()
+
+
+def _extract_plain_text(raw: bytes) -> str | None:
+    """Extract body from RFC822 bytes for failure logging; delegates to parser."""
+    text = extract_email_body(raw)
+    return text if text else None
+
+
+# Bill-notification senders: HTML-body reminders/confirmations for utility
+# bills, not bank transaction alerts or statement attachments. Matched by
+# exact sender address (not whole-domain) — airtel.com in particular sends a
+# lot of unrelated marketing mail that shouldn't be pulled into this path.
+_BILL_NOTIFICATION_SENDERS = ("no-reply@amazonpay.in", "ebill@airtel.com", "update@airtel.com")
+
+
+def _is_bill_notification_sender(sender: str) -> bool:
+    sender_lower = sender.lower()
+    return any(addr in sender_lower for addr in _BILL_NOTIFICATION_SENDERS)
+
+
+async def _process_bill_notification(
+    db: AsyncSession,
+    raw: bytes,
+    sender: str,
+    subject: str,
+    received_at: datetime,
+    person_id: UUID,
+) -> str:
+    """
+    Parse a bill reminder / payment-confirmation email (Amazon Pay Bharat
+    Connect, Airtel) and upsert/settle the corresponding `kind="utility"`
+    bill. These never insert a transaction row, only a bills-table row/state
+    change, so there's no txn_id to return here (unlike _process_txn_alert).
+    Status vocabulary deliberately doesn't reuse "inserted" (that means a
+    *transaction* row landed elsewhere in the activity feed) — a reminder
+    returns "bill_created", a settled payment returns "reconciled".
+
+    Amazon Pay's own "Amazon Pay ICICI Bank Credit Card" bill reminder is
+    silently skipped by the parser (unrecognized category) — that bill is
+    already tracked via the CC statement pipeline and would otherwise
+    duplicate as a second bill.
+    """
+    sender_lower = sender.lower()
+    html = extract_html_body(raw)
+    if not html:
+        return "skipped"
+
+    notice: BillNotice | None = None
+    if "amazonpay.in" in sender_lower:
+        notice = parse_amazonpay_bill_email(html, subject, received_at.date())
+    elif "ebill@airtel.com" in sender_lower:
+        notice = parse_airtel_bill_email(html, subject)
+    elif "update@airtel.com" in sender_lower:
+        # Airtel's payment receipt carries no account reference at all —
+        # only an amount, so there's no direct settle_bill_by_account match
+        # possible here. Fall back to the existing merchant/amount sweep,
+        # which already covers "utility" bills paid by channels other than
+        # a first-party confirmation email.
+        amount = parse_airtel_receipt_amount(html)
+        if amount is None:
+            return "skipped"
+        reconciled = await reconcile_bills(db, person_id)
+        return "reconciled" if reconciled else "skipped"
+
+    if notice is None:
+        return "skipped"
+
+    biller = f"{notice.biller_name} ••{notice.account_ref}"
+
+    if notice.event == "reminder":
+        await upsert_bill(
+            db,
+            person_id=person_id,
+            kind="utility",
+            biller=biller,
+            due_date=notice.due_date,
+            amount_due=notice.amount,
+            source="email",
+            source_ref=f"{sender_lower.split('@')[0]}:{notice.account_ref}",
+            category=notice.category,
+        )
+        await db.commit()
+        logger.info(
+            "email_ingest: utility bill upserted biller=%s due=%s amount=%s",
+            biller, notice.due_date, notice.amount,
+        )
+        try:
+            await reconcile_bills(db, person_id)
+        except Exception:
+            logger.exception("email_ingest: bill reconciliation failed (non-fatal)")
+        return "bill_created"
+
+    # notice.event == "paid"
+    settled = await settle_bill_by_account(
+        db, person_id, kind="utility", account_ref=notice.account_ref, paid_at=notice.paid_at,
+        bbps_ref=notice.bbps_ref,
+    )
+    return "reconciled" if settled is not None else "skipped"
+
+
+async def _process_txn_alert(
+    db: AsyncSession,
+    gmail_client: GmailClient,
+    msg_id: str,
+    raw: bytes,
+    sender: str,
+    subject: str,
+    received_at: datetime,
+    person_id: UUID,
+) -> tuple[str, UUID | None, str | None, str | None, Decimal | None, str | None, str | None]:
+    """
+    Parse a transaction alert email, resolve account, ingest.
+    Returns (status, txn_id, bank, last4, amount, direction, txn_ref) — all but
+    status/txn_id are None when the email isn't a recognized transaction alert.
+    """
+    parsed: ParsedEmail | None = parse_email_raw(raw, sender, subject, received_at)
+    if parsed is None:
+        return "skipped", None, None, None, None, None, None
+
+    account_id = await resolve_account(
+        db, parsed.account_last4, parsed.account_kind, person_id=person_id
+    )
+    if account_id is None:
+        logger.info(
+            "email_ingest: unresolved account last4=%s kind=%s bank=%s msg=%s",
+            parsed.account_last4, parsed.account_kind, parsed.bank, msg_id,
+        )
+        return ("unresolved_account", None, parsed.bank, parsed.account_last4,
+                parsed.amount, parsed.direction, parsed.txn_ref)
+
+    holding = await db.get(Holding, account_id)
+    if not holding:
+        return ("unresolved_account", None, parsed.bank, parsed.account_last4,
+                parsed.amount, parsed.direction, parsed.txn_ref)
+
+    signed_amount = -parsed.amount if parsed.direction == "debit" else parsed.amount
+    txn_type = _classify(parsed.merchant, parsed.description_raw)
+    if parsed.txn_type and parsed.txn_type.value != "standard":
+        txn_type = parsed.txn_type
+
+    candidate = Candidate(
+        account_id=account_id,
+        person_id=holding.person_id,
+        txn_date=parsed.txn_date,
+        amount=signed_amount,
+        description_raw=parsed.description_raw,
+        source="email",
+        txn_type=txn_type,
+        txn_ref=parsed.txn_ref,
+        merchant_clean=parsed.merchant,
+        txn_time=received_at.time(),
+    )
+    txn_id, status = await match_or_insert(db, candidate)
+    await db.commit()
+
+    if status == "inserted" and txn_id:
+        try:
+            # Single-row scope — see the matching comment in ingest.py's SMS
+            # path. This runs once per email too, so the cost was the same.
+            await apply_rules_to_txn(db, txn_id, holding.person_id)
+        except Exception:
+            logger.exception("email_ingest: categorization failed for txn %s", txn_id)
+        try:
+            await reconcile_bills(db, holding.person_id)
+        except Exception:
+            logger.exception("email_ingest: bill reconciliation failed for txn %s", txn_id)
+
+    logger.info(
+        "email_ingest: %s — %s %s %s last4=%s ref=%s",
+        status, parsed.direction, parsed.amount, parsed.bank,
+        parsed.account_last4, parsed.txn_ref,
+    )
+    return (status, txn_id, parsed.bank, parsed.account_last4,
+            parsed.amount, parsed.direction, parsed.txn_ref)
+
+
+def _extract_attachments(raw: bytes) -> list[tuple[str, bytes]]:
+    """
+    Return list of (filename, content_bytes) for PDF/CSV/XLSX/TXT attachments.
+    Extracts content directly from the RFC822 message bytes — no extra API call needed
+    because get_raw() already returns the full message including attachment payloads.
+    """
+    import email as _e
+    import email.policy
+    try:
+        msg = _e.message_from_bytes(raw, policy=email.policy.default)
+        results = []
+        for part in msg.walk():
+            fn = part.get_filename("")
+            if fn and Path(fn.lower()).suffix in _PDF_EXTS:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    results.append((fn, payload))
+        return results
+    except Exception:
+        return []
+
+
+_BANK_SENDER_MAP = {
+    "axis.bank.in": "axis",
+    "hdfcbank.bank.in": "hdfc",
+    "hdfcbank.net": "hdfc",  # HDFC's "Combined Email Statement" sender — different domain from the alert/CC sender
+    "icici.bank.in": "icici",
+    "icicibank.com": "icici",
+    "kotak.bank.in": "kotak",
+    "kotak.com": "kotak",
+    "federalbank.co.in": "federal",  # Scapia Federal Credit Card (co-branded, issued by Federal Bank)
+    "camsonline.com": "cams",        # CAMS/KFintech Consolidated Account Statement mailback
+}
+
+# "ending XX1234" / "ending in 1234" / mask runs of XX..XXXX, OR a single "X"
+# immediately before exactly 4 digits ("Kotak A/c X3703") — some banks only
+# reveal one masking character rather than a run of them.
+_LAST4_RE = re.compile(r"(?:(?:ending|ending in|XX|XXXX)[\s\-]*(\d{4})|\bX(\d{4})\b)", re.IGNORECASE)
+
+# Some banks only mask down to the last 2 digits in the statement subject
+# ("Your Axis Bank Neo Credit Card Statement ending XX84 - May 2026") rather
+# than revealing a full last4. Used as a fallback when _LAST4_RE finds nothing.
+_LAST2_SUFFIX_RE = re.compile(r"(?:ending\s+XX|XX)(\d{2})\b", re.IGNORECASE)
+
+# bank key (from _bank_from_sender) -> substring to match against Holding.institution
+_BANK_INSTITUTION_HINTS = {
+    "axis": "axis",
+    "hdfc": "hdfc",
+    "icici": "icici",
+    "kotak": "kotak",
+    "federal": "federal",
+}
+
+
+def _bank_from_sender(sender: str) -> str:
+    """Derive a lowercase bank key from sender address."""
+    sender_lower = sender.lower()
+    for domain, bank in _BANK_SENDER_MAP.items():
+        if domain in sender_lower:
+            return bank
+    return "unknown"
+
+
+def _extract_last4(text: str) -> str | None:
+    """Extract card/account last-4 digits from subject or filename."""
+    m = _LAST4_RE.search(text)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _extract_last2_suffix(text: str) -> str | None:
+    """Extract a masked 2-digit card suffix when only that much is revealed."""
+    m = _LAST2_SUFFIX_RE.search(text)
+    return m.group(1) if m else None
+
+
+async def _resolve_account_by_bank(
+    db: AsyncSession, person_id: UUID, bank: str, suffix: str | None, holding_type: str,
+) -> UUID | None:
+    """
+    Fallback account resolution for statement emails that don't reveal a full
+    last4 (Axis masks to 2 digits, HDFC's subject has no digits at all, and
+    some relationship/combined statements have no per-account identifier in
+    the subject at all). Matches this person's active holdings of the given
+    type by institution name, narrowed by last-2-digit suffix when known.
+    Only resolves when exactly one holding matches — an ambiguous match (e.g.
+    two cards from the same bank, no suffix to narrow by) is left unresolved
+    rather than guessed.
+    """
+    hint = _BANK_INSTITUTION_HINTS.get(bank)
+    if hint is None:
+        return None
+    result = await db.execute(
+        select(Holding.id, Holding.metadata_).where(
+            Holding.person_id == person_id,
+            Holding.holding_type == holding_type,
+            Holding.is_active.is_(True),
+            Holding.institution.ilike(f"%{hint}%"),
+        )
+    )
+    rows = result.all()
+    if suffix is not None:
+        rows = [r for r in rows if str((r.metadata_ or {}).get("last4", "")).endswith(suffix)]
+    return rows[0].id if len(rows) == 1 else None
+
+
+async def _process_statement_attachment(
+    db: AsyncSession,
+    msg_id: str,
+    sender: str,
+    subject: str,
+    filename: str,
+    content: bytes,
+    person_id: UUID,
+) -> tuple[str, int, str | None]:
+    """
+    Ingest a CC or bank-account statement PDF attachment.
+    Returns (status, inserted_count, last4).
+    """
+    from api.models.holdings import Holding
+    from api.models.persons import Person
+    from api.repos.statement_secrets import get_dob, get_override
+    from api.services.statement_ingest import ingest_statement_bytes
+    from api.services.statement_password import candidate_passwords as _candidate_passwords
+
+    bank = _bank_from_sender(sender)
+
+    # CAMS CAS emails are holdings snapshots, not transaction statements —
+    # ingestion for these was retired 2026-08-07 (MFCentral is now the sole
+    # MF sync path; this had no staleness guard and could silently overwrite
+    # current holdings with an old re-surfaced email — see CLAUDE.md).
+    if bank == "cams":
+        logger.info("email_ingest: CAMS CAS email received but ingestion is retired — skipping (person=%s)", person_id)
+        return "skipped", 0, None
+
+    last4 = _extract_last4(subject) or _extract_last4(filename)
+
+    if last4 is not None:
+        # last4 alone doesn't say which kind of account this is, and the two
+        # are mutually exclusive in resolve_account() — try both kinds.
+        candidate_account_ids = [
+            aid for aid in (
+                await resolve_account(db, last4, "cc", person_id=person_id),
+                await resolve_account(db, last4, "savings", person_id=person_id),
+            )
+            if aid is not None
+        ]
+    else:
+        # No full last4 in the subject/filename — some banks (Axis) only
+        # reveal a 2-digit suffix, others (HDFC) reveal nothing at all, and
+        # relationship/combined statements often reveal no account identifier
+        # in the subject/filename at all. Try matching this person's holdings
+        # for the same bank instead, both kinds — which one is actually right
+        # isn't decidable from the subject, so below we try ingestion against
+        # each candidate in turn rather than committing to one up front.
+        suffix = _extract_last2_suffix(subject) or _extract_last2_suffix(filename)
+        candidate_account_ids = [
+            aid for aid in (
+                await _resolve_account_by_bank(db, person_id, bank, suffix, "credit_card"),
+                await _resolve_account_by_bank(db, person_id, bank, suffix, "savings_account"),
+            )
+            if aid is not None
+        ]
+
+    if not candidate_account_ids:
+        logger.info(
+            "email_ingest: unresolved account last4=%s bank=%s subject=%r msg=%s",
+            last4, bank, subject[:80], msg_id,
+        )
+        return ("unresolved_account" if last4 is not None else "skipped"), 0, last4
+
+    dob = await get_dob(db, person_id)
+    person = await db.get(Person, person_id)
+    person_name = person.name if person else ""
+
+    # Try each resolution candidate in order (CC before savings) — a no-op
+    # password derivation or a "no parser matched" ValueError means we picked
+    # the wrong account for an ambiguous (no-last4) statement, so fall through
+    # to the next candidate rather than giving up. A real password/parser
+    # match (even with 0 new rows, e.g. an idempotent re-run) is terminal —
+    # that confirms the account was right, just nothing new to insert.
+    last_error: ValueError | None = None
+    for account_id in candidate_account_ids:
+        override = await get_override(db, person_id, account_id)
+        holding = await db.get(Holding, account_id)
+        holding_last4 = (holding.metadata_ or {}).get("last4") if holding else None
+
+        candidates = _candidate_passwords(bank, person_name, dob, holding_last4 or last4, override)
+        if not candidates:
+            continue
+
+        try:
+            inserted, _ = await ingest_statement_bytes(
+                db,
+                holding_id=account_id,
+                person_id=person_id,
+                filename=filename,
+                content=content,
+                candidate_passwords=candidates,
+                source="email",
+                source_ref=msg_id,
+            )
+        except ValueError as exc:
+            last_error = exc
+            continue
+        return ("inserted" if inserted > 0 else "skipped"), inserted, last4
+
+    if last_error is not None:
+        logger.info("email_ingest: statement parse failed for '%s': %s", filename, last_error)
+        return "error", 0, last4
+
+    logger.info(
+        "email_ingest: no unlock data for person_id=%s bank=%s — statement skipped (set DOB in Settings)",
+        person_id, bank,
+    )
+    return "skipped", 0, last4
+
+
+async def process_message(
+    db: AsyncSession,
+    gmail_client: GmailClient,
+    msg_id: str,
+    person_id: UUID,
+) -> str:
+    """
+    Process a single Gmail message. Returns final status string.
+    Labels the message in Gmail, records in email_messages (idempotency),
+    and records in ingest_events (activity feed).
+    """
+    if await _is_processed(db, msg_id, person_id):
+        return "already_processed"
+
+    raw = await gmail_client.get_raw(msg_id)
+    if raw is None:
+        await _record(db, msg_id, person_id, "error", error="could not fetch raw")
+        await record_event(
+            db,
+            channel="email",
+            status="error",
+            person_id=person_id,
+            external_id=msg_id,
+            error="could not fetch raw",
+        )
+        await gmail_client.add_label(msg_id, ERROR_LABEL)
+        return "error"
+
+    # Parse minimal headers from raw
+    import email as _e
+    import email.policy
+    try:
+        msg_obj = _e.message_from_bytes(raw, policy=email.policy.default)
+        sender   = msg_obj.get("From", "")
+        subject  = msg_obj.get("Subject", "")
+        received_at = _parse_received_at(msg_obj.get("Date"))
+    except Exception:
+        sender = subject = ""
+        received_at = datetime.utcnow()
+
+    # Extract plain text now — needed for failure raw_body before processing
+    plain_text = _extract_plain_text(raw)
+
+    # Branch: statement attachment → statement path; otherwise → txn alert path.
+    # _extract_attachments already filters to _PDF_EXTS (pdf/csv/xlsx/txt —
+    # everything the statement parser registry supports), so re-filtering to
+    # ".pdf" only here silently dropped CSV/XLSX/TXT statements (e.g. Axis CC's
+    # XLSX-on-request, HDFC's TXT format) straight into the txn-alert parser,
+    # where they'd fail to parse and land "skipped" — same silent-miss class
+    # as the Kotak incident. No re-filter needed; `attachments` is already right.
+    statement_attachments = _extract_attachments(raw)
+
+    status: str = "skipped"
+    txn_id: UUID | None = None
+    bank: str | None = None
+    last4: str | None = None
+    amount: Decimal | None = None
+    direction: str | None = None
+    txn_ref: str | None = None
+
+    try:
+        if _is_bill_notification_sender(sender):
+            # Checked first: Airtel's payment-receipt email carries a PDF
+            # attachment too, which would otherwise be wrongly routed into
+            # the bank-statement path below (bank="unknown" for airtel.com,
+            # so it'd just land unresolved — but the bill-notification body
+            # itself is the real signal here, not the PDF).
+            status = await _process_bill_notification(db, raw, sender, subject, received_at, person_id)
+        elif statement_attachments:
+            bank = _bank_from_sender(sender)
+            for filename, content in statement_attachments:
+                att_status, att_inserted, att_last4 = await _process_statement_attachment(
+                    db, msg_id, sender, subject, filename, content, person_id
+                )
+                if att_inserted > 0:
+                    status = att_status
+                    last4 = att_last4
+                elif status == "skipped":
+                    status = att_status
+                    last4 = att_last4
+        else:
+            status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
+                db, gmail_client, msg_id, raw, sender, subject, received_at, person_id
+            )
+    except Exception as e:
+        err_str = str(e)[:500]
+        logger.exception("email_ingest: error processing msg %s", msg_id)
+        await _record(db, msg_id, person_id, "error", error=err_str, received_at=received_at,
+                      sender=sender, subject=subject)
+        await record_event(
+            db,
+            channel="email",
+            status="error",
+            person_id=person_id,
+            sender=sender,
+            subject=subject,
+            raw_body=plain_text,
+            error=err_str,
+            external_id=msg_id,
+            received_at=received_at,
+        )
+        await gmail_client.add_label(msg_id, ERROR_LABEL)
+        return "error"
+
+    await _record(db, msg_id, person_id, status, txn_id=txn_id, received_at=received_at,
+                  sender=sender, subject=subject)
+    await record_event(
+        db,
+        channel="email",
+        status=status,
+        person_id=person_id,
+        sender=sender,
+        subject=subject,
+        raw_body=plain_text if status in {"skipped", "unresolved_account", "error"} else None,
+        bank=bank,
+        last4=last4,
+        amount=amount,
+        direction=direction,
+        txn_ref=txn_ref,
+        txn_id=txn_id,
+        external_id=msg_id,
+        received_at=received_at,
+    )
+    await gmail_client.add_label(msg_id, PROCESSED_LABEL)
+    return status
+
+
+def build_client_for_connection(connection) -> GmailClient:
+    """Build a GmailClient from a stored google connection's (decrypted) token."""
+    from api.core.config import settings
+    from api.repos.connections import refresh_token_of
+
+    return GmailClient(
+        client_id=settings.google_oauth_client_id,
+        client_secret=settings.google_oauth_client_secret,
+        refresh_token=refresh_token_of(connection),
+    )
+
+
+async def reconcile_message(
+    db: AsyncSession,
+    gmail_client: GmailClient,
+    msg_id: str,
+    person_id: UUID,
+    received_at_fallback: datetime,
+) -> str:
+    """
+    Re-fetch and reprocess one previously skipped/unresolved_account/error email
+    — the live poller never retries these (Gmail already labeled them processed).
+    Returns the resulting status. Shared by reconcile_unresolved() (API-triggered)
+    and scripts/replay_skipped_emails.py (CLI, supports a --dry-run preview this
+    function does not).
+    """
+    pid = str(person_id)
+    try:
+        raw = await gmail_client.get_raw(msg_id)
+    except Exception:
+        logger.warning("reconcile: could not fetch %s", msg_id)
+        return "error"
+    if raw is None:
+        return "error"
+
+    import email as _e
+    import email.policy as _ep
+    try:
+        msg_obj = _e.message_from_bytes(raw, policy=_ep.default)
+        sender  = str(msg_obj.get("From", ""))
+        subject = str(msg_obj.get("Subject", ""))
+    except Exception:
+        sender = subject = ""
+
+    received_at = received_at_fallback
+
+    if _is_bill_notification_sender(sender):
+        status = await _process_bill_notification(db, raw, sender, subject, received_at, person_id)
+        if status in ("bill_created", "reconciled"):
+            await db.execute(
+                text("UPDATE email_messages SET status = :status WHERE gmail_msg_id = :mid AND person_id = :pid"),
+                {"status": status, "mid": msg_id, "pid": pid},
+            )
+            await record_event(
+                db, channel="email", status=status, person_id=person_id,
+                sender=sender, subject=subject, external_id=msg_id, received_at=received_at,
+            )
+            await db.commit()
+        return status
+
+    # See the matching comment in process_message — don't re-filter to ".pdf"
+    # only, _extract_attachments already scopes to the supported _PDF_EXTS set.
+    statement_attachments = _extract_attachments(raw)
+
+    if statement_attachments:
+        status = "skipped"
+        last4: str | None = None
+        for filename, content in statement_attachments:
+            att_status, att_inserted, att_last4 = await _process_statement_attachment(
+                db, msg_id, sender, subject, filename, content, person_id,
+            )
+            if att_inserted > 0:
+                status = att_status
+                last4 = att_last4
+            elif status == "skipped":
+                status = att_status
+                last4 = att_last4
+        if status == "inserted":
+            await db.execute(
+                text("UPDATE email_messages SET status = :status WHERE gmail_msg_id = :mid AND person_id = :pid"),
+                {"status": status, "mid": msg_id, "pid": pid},
+            )
+            await record_event(
+                db, channel="email", status=status, person_id=person_id,
+                sender=sender, subject=subject, bank=None, last4=last4,
+                external_id=msg_id, received_at=received_at,
+            )
+            await db.commit()
+        return status
+
+    status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
+        db, gmail_client, msg_id, raw, sender, subject, received_at, person_id,
+    )
+    if status in ("inserted", "merged", "duplicate"):
+        await db.execute(
+            text("""
+                UPDATE email_messages SET status = :status, txn_id = :txn_id
+                WHERE gmail_msg_id = :mid AND person_id = :pid
+            """),
+            {"status": status, "txn_id": str(txn_id) if txn_id else None, "mid": msg_id, "pid": pid},
+        )
+        await record_event(
+            db, channel="email", status=status, person_id=person_id,
+            sender=sender, subject=subject, bank=bank, last4=last4,
+            amount=amount, direction=direction, txn_ref=txn_ref, txn_id=txn_id,
+            external_id=msg_id, received_at=received_at,
+        )
+        await db.commit()
+    return status
+
+
+async def reconcile_unresolved(
+    db: AsyncSession,
+    gmail_client: GmailClient,
+    person_id: UUID,
+    *,
+    last4: str | None = None,
+    limit: int = 500,
+) -> dict[str, int]:
+    """
+    Reconcile this person's email ingest backlog (skipped/unresolved_account/error).
+    resolve_account() only ever keys on last4 (+ kind), so scoping by last4 alone
+    is enough to target one account's backlog — e.g. right after adding a holding
+    that resolves previously-unmatched alerts. Omit last4 to reconcile everything.
+    Returns a status -> count map (e.g. {"duplicate": 6, "inserted": 44}).
+    """
+    pid = str(person_id)
+    if last4:
+        rows = (await db.execute(
+            text("""
+                SELECT DISTINCT em.gmail_msg_id, em.received_at
+                FROM email_messages em
+                JOIN ingest_events ie
+                  ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
+                WHERE em.person_id = :pid
+                  AND em.status IN ('skipped', 'unresolved_account', 'error')
+                  AND ie.last4 = :last4
+                  AND (ie.person_id = :pid OR ie.person_id IS NULL)
+                ORDER BY em.received_at DESC
+                LIMIT :lim
+            """),
+            {"pid": pid, "last4": last4, "lim": limit},
+        )).mappings().all()
+    else:
+        rows = (await db.execute(
+            text("""
+                SELECT gmail_msg_id, received_at FROM email_messages
+                WHERE person_id = :pid AND status IN ('skipped', 'unresolved_account', 'error')
+                ORDER BY received_at DESC LIMIT :lim
+            """),
+            {"pid": pid, "lim": limit},
+        )).mappings().all()
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = await reconcile_message(
+            db, gmail_client, row["gmail_msg_id"], person_id,
+            row["received_at"] or datetime.utcnow(),
+        )
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+async def sync_connection(
+    db: AsyncSession, connection, *, discovery: bool = False
+) -> dict[str, int]:
+    """
+    Poll and ingest new mail for a single google connection. Returns status counts.
+    discovery=True: broad query (365d, no sender filter) for manual "Sync now" —
+    finds ALL financial emails so unknown banks show as 'skipped' in activity log.
+    discovery=False: narrow query (3d, known senders) for the scheduled poller.
+    """
+    client = build_client_for_connection(connection)
+    query = _DISCOVERY_QUERY if discovery else _POLL_QUERY
+    max_results = 200 if discovery else 50
+    msg_ids = await client.list_new(query=query, max_results=max_results)
+    # Gmail's messages.list returns newest-first. Process oldest-first instead —
+    # a bill reminder and its payment confirmation can land in the same poll
+    # window (user pays right after being reminded), and _process_bill_notification
+    # only settles a bill that already exists. Newest-first would process the
+    # confirmation before the reminder created the bill, permanently logging
+    # "skipped" with no automatic retry (found on a real DHBVN payment: the
+    # confirmation skipped, the reminder landed 5s later, and only a manual
+    # reconcile 8 minutes on caught it).
+    msg_ids = list(reversed(msg_ids))
+    counts: dict[str, int] = {}
+    for mid in msg_ids:
+        status = await process_message(db, client, mid, connection.person_id)
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+async def run_email_ingest_job() -> None:
+    """
+    APScheduler entry point — iterates every active, auto-syncing google
+    connection across all profiles. No-ops when there are none.
+    Creates its own DB session (mirrors run_ingestion_job pattern).
+    """
+    from datetime import timezone
+
+    from api.core.database import AsyncSessionLocal
+    from api.repos.connections import list_active_by_provider, set_status
+    from api.services.categorization import run_categorization
+
+    person_ids_with_new: set = set()
+
+    async with AsyncSessionLocal() as db:
+        connections = await list_active_by_provider(db, "google")
+        if not connections:
+            return
+
+        for conn in connections:
+            try:
+                counts = await sync_connection(db, conn)
+                await set_status(
+                    db, conn, status="active", last_error=None,
+                    last_synced_at=datetime.now(timezone.utc),
+                )
+                if counts:
+                    logger.info(
+                        "email_ingest: %s (%s) — %s",
+                        conn.external_account, conn.person_id, counts,
+                    )
+                    if counts.get("inserted", 0) > 0:
+                        person_ids_with_new.add(conn.person_id)
+            except Exception as e:  # noqa: BLE001 — isolate one bad connection
+                logger.exception("email_ingest: connection %s failed", conn.id)
+                await set_status(db, conn, status="error", last_error=str(e)[:500])
+
+    if person_ids_with_new:
+        async with AsyncSessionLocal() as db:
+            for pid in person_ids_with_new:
+                await run_categorization(db, pid)
