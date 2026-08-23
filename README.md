@@ -151,24 +151,60 @@ finos/
 ### Prerequisites
 - [mise](https://mise.jdx.dev/) (manages Python 3.12 + Node 20)
 - Docker (or [Colima](https://github.com/abiosoft/colima) for macOS)
-- Homebrew (macOS)
+- Homebrew (macOS — `dev_setup.sh` uses it to install `mise`/Docker if missing)
+- For the Android app: JDK 21 + Android Studio (or the command-line SDK tools)
 
-### One-command setup
+### 1. Local setup — quick path (macOS)
 ```bash
 git clone <this-repo-url>
 cd finos
 bash scripts/dev_setup.sh   # or: make setup
 ```
+This installs Python/Node via `mise`, creates `.venv`, installs API + web
+deps, writes dev-only `.env` files (placeholder secrets, not for anything
+public-facing), starts Postgres + Redis in Docker, runs migrations, and seeds
+category rules. Safe to re-run after a `git pull`.
 
-This installs Python/Node via mise, creates `.venv`, installs deps, starts Postgres + Redis via Docker, runs migrations, and seeds category rules.
+### 2. Local setup — manual, step by step (any OS)
+Do this instead of the script on Linux, or if you want to see what each step
+does:
+```bash
+# a. Toolchain
+mise trust && mise install                # Python 3.12 + Node 20
 
-### Running locally
+# b. Python deps (creates .venv)
+make dev-install
+
+# c. Node deps
+make init-web
+
+# d. Env files — either:
+#    - copy infra/compose/.env.example → .env and infra/compose/.env,
+#      filling in your own POSTGRES_PASSWORD/REDIS_PASSWORD/SECRET_KEY/
+#      ENCRYPTION_KEY (DATABASE_URL/REDIS_URL in the root .env should point
+#      at 127.0.0.1, not the `db`/`redis` hostnames used inside Docker), or
+#    - use encrypted secrets end-to-end:
+make secrets-init && make secrets-edit && make decrypt
+
+# e. Postgres + Redis (Docker)
+make dev-db
+
+# f. Migrate + seed category rules
+PYTHONPATH=. .venv/bin/alembic upgrade head
+PYTHONPATH=. .venv/bin/python scripts/seed_categories.py
+
+# g. (Optional) seed the fictional demo account/data
+export $(grep -v '^#' .env | xargs)
+PYTHONPATH=. .venv/bin/python scripts/seed_demo_user.py
+```
+
+### 3. Running the app locally
 ```bash
 make dev-api    # FastAPI on http://127.0.0.1:8000  (terminal 1)
 make dev-web    # Next.js on  http://127.0.0.1:3000  (terminal 2)
 ```
-
-On first visit you'll be prompted to set a password for your profile.
+Open `http://127.0.0.1:3000`. On first visit you'll be prompted to set a
+password for your profile (or log in with the demo account from step 2g).
 
 ### Uploading statements
 1. Go to **Accounts** → add your bank accounts and credit cards
@@ -176,15 +212,120 @@ On first visit you'll be prompted to set a password for your profile.
 3. Categories are applied automatically on upload
 
 ### Connecting live sources
-- **Gmail**: Settings → Connections → connect Google, then statement/bill emails are ingested automatically.
-- **SMS** (Android app): install the mobile app and grant SMS permission — alerts are parsed and forwarded in real time.
+- **Gmail**: Settings → Connections → connect Google, then statement/bill
+  emails are ingested automatically. For local dev you need your own Google
+  OAuth "Web application" client with `http://localhost:3000/api/v1/connections/google/callback`
+  registered as an authorized redirect URI (`GOOGLE_OAUTH_CLIENT_ID`/`_SECRET`
+  in `.env`; see `docs/ctx/connections.md`).
+- **SMS**: install the Android app (below) and grant SMS permission — alerts
+  are parsed and forwarded to `/v1/ingest/sms` in real time.
 - **Investments**: Settings → Connections → connect Groww / MFCentral / IndMoney.
 
-### Deploying your own instance
-`make deploy | deploy-api | deploy-web | deploy-migrate` deploy to a VPS over
-SSH, pulling from `origin/main`. Set `VPS`/`VPS_DIR` (see the top of the
-`Makefile`) to point at your own server — nothing in this repo is wired to
-any specific host.
+### 4. Mobile app — Android (local build)
+The KMP app's API base URL is hardcoded (not an env var) — for local dev,
+point it at your own backend instead of the public demo before building:
+
+- `android-app/finos-kmp/shared/src/commonMain/kotlin/ai/arunsharma/finance/shared/api/FinosApi.kt` — `BASE_URL`
+- `android-app/finos-kmp/androidApp/src/main/kotlin/ai/arunsharma/finance/sms/SmsForwardWorker.kt` — `BASE_URL`
+
+Both default to `https://finos.arunsharma.me`. Point them at:
+- `http://10.0.2.2:8000` — Android emulator talking to `make dev-api` on your host
+- `http://<your-lan-ip>:8000` — a physical device on the same network
+
+Build & run:
+```bash
+cd android-app/finos-kmp
+./gradlew :androidApp:installDebug   # or open the project in Android Studio
+                                       # and run the `androidApp` configuration
+```
+Then, in the app: grant the SMS permission when prompted, log in, and copy
+your per-profile SMS ingest token from **Settings** in the web app into the
+app's settings screen. Requires JDK 21 (`jvmToolchain(21)` in
+`androidApp/build.gradle.kts`).
+
+Signed release APKs are built automatically by
+`.github/workflows/mobile-release.yml` on every push to `main` that touches
+`android-app/finos-kmp/**`, and published as a GitHub Release — versioned
+from Conventional Commits. To build a signed release yourself, set
+`ANDROID_RELEASE_KEYSTORE_PATH`, `ANDROID_RELEASE_KEYSTORE_PASSWORD`,
+`ANDROID_RELEASE_KEY_ALIAS`, `ANDROID_RELEASE_KEY_PASSWORD` before running
+`./gradlew :androidApp:assembleRelease`.
+
+iOS (`iosApp/`) shares the same KMP core but has no distribution
+certificate/provisioning configured yet — see the Roadmap below.
+
+### 5. Deploying to a remote server (VPS)
+Nothing in this repo is wired to a specific host — set `VPS`/`VPS_DIR` (top
+of the `Makefile`) to point at your own server. This assumes a systemd-based
+Linux VPS with Docker + the `docker compose` v2 plugin, and system nginx +
+certbot handling TLS (the `web` container only publishes to
+`127.0.0.1:3002`, never directly to the internet).
+
+**One-time setup, on the VPS:**
+```bash
+# a. Clone the repo where deploys expect it (default /opt/finos)
+ssh youruser@your-vps-ip
+sudo mkdir -p /opt/finos && sudo chown $USER /opt/finos
+git clone <this-repo-url> /opt/finos && cd /opt/finos
+
+# b. Secrets — generate a real age keypair + encrypted secrets on the VPS
+make secrets-init
+make secrets-edit    # fill in real POSTGRES_PASSWORD / REDIS_PASSWORD /
+                      # SECRET_KEY / ENCRYPTION_KEY / API keys
+make decrypt          # writes infra/compose/.env
+
+# Deploy-only values the encrypted template doesn't carry — append directly:
+echo "DOMAIN=finos.yourdomain.com" >> infra/compose/.env
+echo "CERTBOT_EMAIL=you@example.com" >> infra/compose/.env
+```
+Back up `~/.config/sops/age/keys.txt` somewhere safe — without it,
+`infra/sops/secrets.yaml` is unrecoverable.
+
+```bash
+# c. Point DNS: an A record for your domain → the VPS's public IP, then wait
+#    for it to propagate before requesting a cert.
+
+# d. System nginx — base a site file on the checked-in template, but point
+#    proxy_pass at the loopback port the web container publishes (3002),
+#    not the Docker-internal `web:3000` hostname the template uses by default:
+sudo cp infra/nginx/default.conf.template /etc/nginx/sites-available/finos.conf
+sudo sed -i "s/\$DOMAIN/finos.yourdomain.com/g; s#http://web:3000#http://127.0.0.1:3002#" \
+  /etc/nginx/sites-available/finos.conf
+sudo ln -s /etc/nginx/sites-available/finos.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+
+# e. TLS — certbot rewrites the nginx config in place and installs a
+#    systemd renewal timer; nothing else to configure.
+sudo certbot --nginx -d finos.yourdomain.com
+
+# f. (Optional) HTTP basic auth in front of your own login — the template
+#    enables it by default:
+sudo apt install -y apache2-utils   # Debian/Ubuntu; dnf install httpd-tools on Fedora/RHEL
+make htpasswd                        # prompts for a username, writes /etc/nginx/.htpasswd
+
+# g. First build + start
+make prod-build
+make prod-up
+make prod-migrate
+```
+
+**Every deploy after that — run from your local machine, not the VPS:**
+```bash
+export VPS=youruser@your-vps-ip
+export VPS_DIR=/opt/finos     # only if you didn't use the default
+
+make deploy-api        # API/parser changes: pull, rebuild api, migrate, replay skipped ingests
+make deploy-web        # Next.js changes: pull, rebuild web
+make deploy-parser     # parser worker changes
+make deploy-mcp-oauth  # MCP OAuth server changes
+make deploy-migrate    # API changes + migrations, no full rebuild
+make deploy            # rebuild + restart everything
+```
+Each target SSHes in, runs `git pull --ff-only origin main`, rebuilds only
+the affected service(s), and (for API changes) re-runs Alembic migrations
+and replays any SMS/email rows that were skipped since the last deploy.
+`make pull-db` (run locally, with `make dev-db` up) pulls the live VPS
+database down into your local dev DB.
 
 ---
 

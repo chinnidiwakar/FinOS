@@ -1,3 +1,9 @@
+# Explicit project name — without this, Compose defaults to the basename of
+# this file's directory ("compose"), which collides with any other checkout
+# of this repo (or a differently-named clone) laid out the same way and
+# would silently reuse/recreate its containers and volumes on `up`.
+name: finos
+
 services:
 
   # ── Postgres 16 ──────────────────────────────────────────────────────────
