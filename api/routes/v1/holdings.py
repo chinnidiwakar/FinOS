@@ -78,7 +78,10 @@ async def upload_metal_invoice(
     finally:
         tmp_path.unlink(missing_ok=True)
     if parsed is None:
-        raise HTTPException(status_code=400, detail="Unrecognized MMTC-PAMP / Paytm Gold/Silver invoice PDF")
+        raise HTTPException(
+            status_code=400,
+            detail="Unrecognized Digital Gold / Silver invoice PDF (supported: MMTC-PAMP, Paytm / Zarivault)",
+        )
     return await sync_mmtc_pamp_invoice(db, person_id, parsed)
 
 

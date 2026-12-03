@@ -207,14 +207,19 @@ export function GoldClient({
           className="hidden"
           onChange={e => { if (e.target.files?.length) uploadInvoices(e.target.files); }}
         />
-        <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} disabled={busy !== null}>
+        <Button size="sm" onClick={() => fileRef.current?.click()} disabled={busy !== null}>
           <Upload className="h-4 w-4 mr-1.5" />
-          {busy === "upload" ? "Parsing invoice(s)…" : "Upload Gold / Silver Invoice (PDF)"}
+          {busy === "upload" ? "Importing invoice(s)…" : "Import from Invoice (PDF)"}
         </Button>
         <AddHoldingDialog
           lockedType="gold"
-          title="Add Gold / Silver Manually"
-          trigger={<Button size="sm"><Plus className="h-4 w-4 mr-1" />Add Gold / Silver Manually</Button>}
+          title="Add Manual Gold / Silver"
+          trigger={
+            <Button size="sm" variant="outline">
+              <Plus className="h-4 w-4 mr-1" />
+              Add Manual Gold / Silver
+            </Button>
+          }
         />
         {holdings.length > 0 && (
           <Button size="sm" variant="outline" onClick={refreshAll} disabled={busy !== null}>
@@ -239,9 +244,9 @@ export function GoldClient({
         <CardContent className="py-3 text-xs text-muted-foreground space-y-1">
           <p className="font-medium text-foreground">How to track Gold &amp; Silver</p>
           <ul className="list-disc list-inside space-y-0.5">
-            <li><strong>Upload Gold / Silver Invoice (PDF):</strong> Select one or multiple Paytm / MMTC-PAMP tax invoice PDFs — grams, cost, and dates are extracted and deduplicated automatically.</li>
-            <li><strong>Add Gold / Silver Manually:</strong> Enter grams, ₹ invested, and date directly for physical gold, jewellery, coins, SGBs, or other holdings — use <strong>+ Add purchase</strong> on any card for subsequent buys.</li>
-            <li><strong>Gmail Auto-Sync:</strong> Connect Google in Connections to automatically import emailed MMTC-PAMP / Paytm Gold &amp; Silver invoices.</li>
+            <li><strong>Import from Invoice (PDF):</strong> Upload one or multiple Paytm / MMTC-PAMP / Zarivault Digital Gold &amp; Silver PDF invoices — date, grams, and ₹ paid are extracted and deduplicated automatically.</li>
+            <li><strong>Add Manual Gold / Silver:</strong> For physical gold/silver (jewellery, coins, bars, SGBs) or digital purchases where you lost the invoice — enter grams, ₹ paid, and date directly (or use <strong>+ Add purchase</strong> on any card).</li>
+            <li><strong>Gmail Auto-Sync:</strong> Connect Google in Connections to automatically import emailed digital gold &amp; silver invoices.</li>
           </ul>
         </CardContent>
       </Card>
@@ -250,7 +255,7 @@ export function GoldClient({
       {holdings.length === 0 ? (
         <Card>
           <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            No Gold or Silver holdings yet. Click <strong>Upload Gold / Silver Invoice (PDF)</strong> or <strong>Add Gold / Silver Manually</strong> above.
+            No Gold or Silver holdings yet. Click <strong>Import from Invoice (PDF)</strong> to upload digital invoices, or <strong>Add Manual Gold / Silver</strong> for physical/unlisted purchases.
           </CardContent>
         </Card>
       ) : (

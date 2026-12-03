@@ -112,6 +112,53 @@ def test_parse_mmtc_pamp_new_invoice_format():
     assert inv.total_invoice_value == Decimal("500")
 
 
+def test_parse_zarivault_v1_and_v2_invoices():
+    v1_text = """
+    ZARIVAULT (OPC) PRIVATE LIMITED
+    Place Of Supply: TELANGANA TAX INVOICE Invoice No: OCLL1kC-R-CTLQX
+    Invoice Date: 25-11-2025
+    Order ID: 26259826208
+    24k Gold (HSN Code: 71081300) 0.374 12980.66 4854.36
+    IGST(3%) 145.64
+    Invoice Total 5000
+    """
+    with patch("parsers.mmtc_pamp_pdf.pdfplumber.open", return_value=_mock_pdf(v1_text)):
+        v1 = parse_mmtc_pamp_invoice(Path("dummy.pdf"))
+    assert v1 is not None
+    assert v1.invoice_no == "OCLL1kC-R-CTLQX"
+    assert v1.order_id == "26259826208"
+    assert v1.invoice_date == date(2025, 11, 25)
+    assert v1.metal == "gold"
+    assert v1.grams == Decimal("0.374")
+    assert v1.total_invoice_value == Decimal("5000")
+
+    v2_text = """
+    Tax Invoice
+    RRN Code Invoice number
+    500073 299311793141 ZVTIwKDSnvo4GWk
+    Order ID Payment Reference Number Invoice date & time
+    26556653735 20260131210440000224477355889051868 31-01-2026, 09:55 PM
+    Description Grams Amount per gram Total Amount
+    24k Gold
+    0.2944 ₹16490.28/g ₹4854.36
+    (HSN Code: 71081300)
+    GOLD4YOU Offer Applied ₹-40.00
+    ₹4960
+    Total
+    ZARIVAULT (OPC) PRIVATE LIMITED
+    """
+    with patch("parsers.mmtc_pamp_pdf.pdfplumber.open", return_value=_mock_pdf(v2_text)):
+        v2 = parse_mmtc_pamp_invoice(Path("dummy.pdf"))
+    assert v2 is not None
+    assert v2.invoice_no == "ZVTIwKDSnvo4GWk"
+    assert v2.order_id == "26556653735"
+    assert v2.invoice_date == date(2026, 1, 31)
+    assert v2.metal == "gold"
+    assert v2.grams == Decimal("0.2944")
+    assert v2.rate_per_gram == Decimal("16490.28")
+    assert v2.total_invoice_value == Decimal("4960")
+
+
 def test_parse_protean_nps_statement():
     with patch("parsers.nps_statement_pdf.pdfplumber.open", return_value=_mock_pdf(_SAMPLE_NPS_TEXT)):
         stmt = parse_protean_nps_pdf(Path("dummy.pdf"))
