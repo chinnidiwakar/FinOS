@@ -18,7 +18,7 @@ fun Throwable.toUserMessage(): String = when {
     this is ServerResponseException ->
         "Something went wrong on our end. Please try again shortly."
     this is IOException ->
-        "Couldn't connect. Check your internet connection and try again."
+        "Couldn't connect to server. Check your Server URL and internet connection."
     else -> "Something went wrong. Please try again."
 }
 

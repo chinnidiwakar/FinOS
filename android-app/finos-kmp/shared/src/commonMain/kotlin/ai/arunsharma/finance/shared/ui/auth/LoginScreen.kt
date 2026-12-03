@@ -58,7 +58,6 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
     val errorMessage = (loginState as? UiState.Error)?.message
 
     var serverUrl by remember(savedServerUrl) { mutableStateOf(savedServerUrl) }
-    var showServerField by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -115,19 +114,17 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
                 unfocusedTextColor   = NocturneColors.Text,
             )
 
-            if (showServerField) {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server URL") },
-                    placeholder = { Text("https://finos.example.com") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    colors = fieldColors,
-                    enabled = !isLoading,
-                )
-            }
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                label = { Text("Server URL") },
+                placeholder = { Text("https://finos.example.com or http://192.168.1.x:8000") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                colors = fieldColors,
+                enabled = !isLoading,
+            )
 
             OutlinedTextField(
                 value = email,
@@ -206,17 +203,6 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = NocturneColors.Text),
             ) {
                 Text("Log in as demo", style = MaterialTheme.typography.titleSmall)
-            }
-
-            TextButton(
-                onClick = { showServerField = !showServerField },
-                enabled = !isLoading,
-            ) {
-                Text(
-                    text = if (showServerField) "Hide server URL" else "Server: ${serverUrl.removePrefix("https://").removePrefix("http://")} · Change",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NocturneColors.TextMuted,
-                )
             }
         }
     }

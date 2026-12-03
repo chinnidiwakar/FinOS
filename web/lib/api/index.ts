@@ -67,7 +67,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
         f<Holding>(`/holdings/${id}/valuations/auto`, { method: "POST" }),
       metalsRates: () =>
         f<{ gold_24k: number; gold_22k: number; gold_18k: number; silver_999: number | null; currency: string; unit: string }>("/holdings/metals/rates"),
-      goldAddPurchase: (id: string, body: { grams: number; total_cost_inr: number }) =>
+      goldAddPurchase: (id: string, body: { grams: number; total_cost_inr: number; purchase_date?: string }) =>
         f<Holding>(`/holdings/${id}/gold/add-purchase`, { method: "POST", body: JSON.stringify(body) }),
       npsSchemes: (q = "") =>
         f<{ scheme_code: string; scheme_name: string }[]>(`/holdings/nps/schemes?q=${encodeURIComponent(q)}`),

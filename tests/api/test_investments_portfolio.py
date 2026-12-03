@@ -48,25 +48,28 @@ async def person_with_stock_and_etf(db_session):
     return person, stock, etf
 
 
-async def test_portfolio_merges_etf_into_stock_bucket(db_session, person_with_stock_and_etf):
+async def test_portfolio_separates_etf_and_stock_buckets(db_session, person_with_stock_and_etf):
     person, _, _ = person_with_stock_and_etf
 
     portfolio = await get_portfolio(db_session, person.id)
 
-    assert [t.holding_type for t in portfolio.by_type] == ["stock"]
-    bucket = portfolio.by_type[0]
-    assert bucket.label == "Stocks"
-    assert bucket.count == 2
-    assert bucket.current == 1800.0  # 1200 (stock) + 600 (etf)
+    assert [t.holding_type for t in portfolio.by_type] == ["etf", "stock"]
+    etf_bucket, stock_bucket = portfolio.by_type
+    assert etf_bucket.label == "ETFs"
+    assert etf_bucket.count == 1
+    assert etf_bucket.current == 600.0
+    assert stock_bucket.label == "Stocks"
+    assert stock_bucket.count == 1
+    assert stock_bucket.current == 1200.0
 
 
-async def test_portfolio_reports_etf_holding_row_as_stock_type(db_session, person_with_stock_and_etf):
+async def test_portfolio_reports_etf_holding_row_as_etf_type(db_session, person_with_stock_and_etf):
     person, _, etf = person_with_stock_and_etf
 
     portfolio = await get_portfolio(db_session, person.id)
 
     etf_row = next(r for r in portfolio.holdings if r.id == etf.id)
-    assert etf_row.holding_type == "stock"
+    assert etf_row.holding_type == "etf"
 
 
 @pytest_asyncio.fixture
@@ -95,15 +98,14 @@ async def person_with_staggered_valuations(db_session):
     return person
 
 
-async def test_portfolio_bucket_last_synced_uses_most_recent_holding(db_session, person_with_staggered_valuations):
+async def test_portfolio_bucket_last_synced_per_type(db_session, person_with_staggered_valuations):
     person = person_with_staggered_valuations
 
     portfolio = await get_portfolio(db_session, person.id)
 
-    bucket = portfolio.by_type[0]
-    assert bucket.holding_type == "stock"
-    # ETF's 2026-07-10 valuation is newer than the stock's own 2026-07-01 one.
-    assert bucket.last_synced == "2026-07-10"
+    by_type = {b.holding_type: b for b in portfolio.by_type}
+    assert by_type["stock"].last_synced == "2026-07-01"
+    assert by_type["etf"].last_synced == "2026-07-10"
 
 
 @pytest_asyncio.fixture

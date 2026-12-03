@@ -44,12 +44,18 @@ def parse_mmtc_pamp_invoice(file_path: Path | str) -> ParsedMetalInvoice | None:
     if "MMTC-PAMP" not in text or "Invoice Number" not in text:
         return None
 
-    inv_m = re.search(r"MMTC-PAMP\s+Invoice\s+Number:\s*([A-Z0-9-]+)", text, re.I)
+    inv_m = re.search(
+        r"(?:MMTC-PAMP\s+)?Invoice\s+Number\s*:\s*([A-Z0-9-]+)",
+        text,
+        re.I,
+    )
     if not inv_m:
         return None
     invoice_no = inv_m.group(1).strip()
 
-    order_m = re.search(r"Order:\s*#?([A-Z0-9-]+)", text, re.I)
+    order_m = re.search(r"Order(?:\s+ID)?\s*:\s*#?([A-Z0-9-]+)", text, re.I)
+    if not order_m:
+        order_m = re.search(r"MMTC-PAMP\s+Reference\s+No\s*:\s*([A-Z0-9-]+)", text, re.I)
     order_id = order_m.group(1).strip() if order_m else None
 
     date_m = re.search(r"Invoice\s+Date\s*:\s*(\d{2}-\d{2}-\d{4})", text, re.I)

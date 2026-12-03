@@ -87,6 +87,31 @@ def test_parse_mmtc_pamp_gold_and_silver():
     assert sinv.total_invoice_value == Decimal("1027.43")
 
 
+def test_parse_mmtc_pamp_new_invoice_format():
+    text = """
+    Tax Invoice original customer copy
+    Invoice Number: ONSGeOYjGwOcC2Z
+    Invoice Date: 24-02-2026
+    Order ID: 26664990519
+    MMTC-PAMP Reference No: ONSGeOYjGwOcC2Z
+    Sold By MMTC-PAMP INDIA PRIVATE LIMITED
+    99.99% Purity Silver(HSN Code: 71069290) 1.7272 Rs.281.04 Rs.485.42
+    IGST @ 3 % Rs. 14.58
+    Total Invoice Value Rs.500
+    """
+    with patch("parsers.mmtc_pamp_pdf.pdfplumber.open", return_value=_mock_pdf(text)):
+        inv = parse_mmtc_pamp_invoice(Path("dummy.pdf"))
+    assert inv is not None
+    assert inv.invoice_no == "ONSGeOYjGwOcC2Z"
+    assert inv.order_id == "26664990519"
+    assert inv.invoice_date == date(2026, 2, 24)
+    assert inv.metal == "silver"
+    assert inv.purity == "999"
+    assert inv.grams == Decimal("1.7272")
+    assert inv.rate_per_gram == Decimal("281.04")
+    assert inv.total_invoice_value == Decimal("500")
+
+
 def test_parse_protean_nps_statement():
     with patch("parsers.nps_statement_pdf.pdfplumber.open", return_value=_mock_pdf(_SAMPLE_NPS_TEXT)):
         stmt = parse_protean_nps_pdf(Path("dummy.pdf"))

@@ -7,6 +7,7 @@ Precious metals (Gold & Silver) sync helpers:
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
@@ -38,13 +39,42 @@ async def _find_digital_metal_holding(
     return None
 
 
+def _build_purchase_lot(
+    grams: Decimal,
+    total_cost_inr: Decimal,
+    *,
+    purchase_date: date | None = None,
+    invoice_no: str | None = None,
+    order_id: str | None = None,
+    pre_tax_rate_per_gram: Decimal | None = None,
+    source: str = "manual",
+) -> dict:
+    eff_rate = (total_cost_inr / grams).quantize(Decimal("0.01")) if grams > 0 else Decimal(0)
+    return {
+        "date": (purchase_date or date.today()).isoformat(),
+        "grams": float(grams),
+        "total_cost_inr": float(total_cost_inr.quantize(Decimal("0.01"))),
+        "rate_per_gram": float(eff_rate),
+        "pre_tax_rate_per_gram": float(pre_tax_rate_per_gram) if pre_tax_rate_per_gram is not None else None,
+        "invoice_no": invoice_no,
+        "order_id": order_id,
+        "source": source,
+    }
+
+
 async def add_metal_purchase(
     session: AsyncSession,
     holding: Holding,
     grams: Decimal,
     total_cost_inr: Decimal,
+    *,
+    purchase_date: date | None = None,
+    invoice_no: str | None = None,
+    order_id: str | None = None,
+    pre_tax_rate_per_gram: Decimal | None = None,
+    source: str = "manual",
 ) -> Holding:
-    """Increment grams + invested_value, recompute average_price, and reprice live."""
+    """Increment grams + invested_value, append purchase lot, recompute average_price, and reprice live."""
     if grams <= 0:
         raise ValueError("grams must be positive")
     if total_cost_inr < 0:
@@ -58,10 +88,25 @@ async def add_metal_purchase(
     new_invested = prev_invested + total_cost_inr
     avg_px = (new_invested / new_grams).quantize(Decimal("0.01")) if new_grams > 0 else Decimal(0)
 
+    purchases = list(meta.get("purchases") or [])
+    purchases.append(
+        _build_purchase_lot(
+            grams,
+            total_cost_inr,
+            purchase_date=purchase_date,
+            invoice_no=invoice_no,
+            order_id=order_id,
+            pre_tax_rate_per_gram=pre_tax_rate_per_gram,
+            source=source,
+        )
+    )
+    purchases.sort(key=lambda x: str(x.get("date") or ""))
+
     meta["quantity_grams"] = float(new_grams)
     meta["quantity"] = float(new_grams)
     meta["invested_value"] = float(new_invested.quantize(Decimal("0.01")))
     meta["average_price"] = float(avg_px)
+    meta["purchases"] = purchases
     holding.metadata_ = meta
 
     try:
@@ -123,7 +168,17 @@ async def sync_mmtc_pamp_invoice(
     meta["processed_invoices"] = processed
     holding.metadata_ = meta
 
-    await add_metal_purchase(session, holding, inv.grams, inv.total_invoice_value)
+    await add_metal_purchase(
+        session,
+        holding,
+        inv.grams,
+        inv.total_invoice_value,
+        purchase_date=inv.invoice_date,
+        invoice_no=inv.invoice_no,
+        order_id=inv.order_id,
+        pre_tax_rate_per_gram=inv.rate_per_gram,
+        source="invoice",
+    )
     return {
         "status": "created" if created else "updated",
         "holding_id": str(holding.id),

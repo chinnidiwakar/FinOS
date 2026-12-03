@@ -1,5 +1,6 @@
 import logging
 import tempfile
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -47,6 +48,7 @@ async def get_holdings(
 class MetalPurchaseCreate(BaseModel):
     grams: float
     total_cost_inr: float
+    purchase_date: date | None = None
 
 
 @router.get("/metals/rates")
@@ -211,6 +213,28 @@ async def _try_reconcile(db: AsyncSession, person_id: UUID, metadata: dict) -> i
 
 @router.post("", response_model=HoldingRead, status_code=201)
 async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
+    metadata = dict(body.metadata or {})
+    if body.holding_type == "gold" and metadata.get("quantity_grams") and not metadata.get("purchases"):
+        try:
+            g = Decimal(str(metadata["quantity_grams"]))
+            iv = Decimal(str(metadata.get("invested_value") or 0))
+            if g > 0:
+                p_date_raw = metadata.pop("purchase_date", None)
+                p_date = date.fromisoformat(str(p_date_raw)) if p_date_raw else date.today()
+                eff_rate = (iv / g).quantize(Decimal("0.01")) if iv > 0 else Decimal(0)
+                metadata["purchases"] = [{
+                    "date": p_date.isoformat(),
+                    "grams": float(g),
+                    "total_cost_inr": float(iv.quantize(Decimal("0.01"))),
+                    "rate_per_gram": float(eff_rate),
+                    "pre_tax_rate_per_gram": None,
+                    "invoice_no": None,
+                    "order_id": None,
+                    "source": "manual",
+                }]
+        except Exception:
+            logger.debug("post_holding: could not seed initial gold purchase lot", exc_info=True)
+
     h = await create_holding(
         db,
         person_id=person_id,
@@ -219,7 +243,7 @@ async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
         institution=body.institution,
         currency=body.currency,
         is_asset=body.is_asset,
-        metadata=body.metadata,
+        metadata=metadata,
     )
     if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
         try:
@@ -299,7 +323,12 @@ async def post_gold_add_purchase(
         raise HTTPException(status_code=400, detail="Only gold/silver holdings support add-purchase")
     try:
         await add_metal_purchase(
-            db, h, Decimal(str(body.grams)), Decimal(str(body.total_cost_inr))
+            db,
+            h,
+            Decimal(str(body.grams)),
+            Decimal(str(body.total_cost_inr)),
+            purchase_date=body.purchase_date,
+            source="manual",
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

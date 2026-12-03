@@ -24,7 +24,7 @@ class SmsReceiver : BroadcastReceiver() {
         // install / no connectivity yet) — after that, the backend-configured list
         // from TokenStore.loadSmsSenderPatterns() takes over. See docs/ctx/sms.md.
         private val FALLBACK_MONITORED_SENDERS = setOf(
-            "jd-axisbk-s", "icicibk", "hdfcbk", "axisbk", "kotakb",
+            "jd-axisbk-s", "icicibk", "hdfcbk", "axisbk", "kotakb", "idbi", "idbibk",
         )
 
         // OTPs, passwords, and other sensitive non-transaction content stay on device only.
@@ -41,34 +41,39 @@ class SmsReceiver : BroadcastReceiver() {
         val monitoredSenders = tokenStore.loadSmsSenderPatterns() ?: FALLBACK_MONITORED_SENDERS
 
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-        messages.forEach { message ->
-            val sender = message.originatingAddress ?: return@forEach
+        // Reassemble multi-part bank SMS (>160 chars) per sender so ref numbers
+        // at the end of a long message are never split into separate ingest calls.
+        messages
+            .filter { it.originatingAddress != null }
+            .groupBy { it.originatingAddress!! }
+            .forEach { (sender, parts) ->
+                if (monitoredSenders.none { sender.lowercase().contains(it) }) return@forEach
 
-            if (monitoredSenders.none { sender.lowercase().contains(it) }) return@forEach
+                val body = parts.joinToString(separator = "") { it.messageBody ?: "" }
+                if (body.isBlank()) return@forEach
+                if (SENSITIVE_REGEX.matches(body)) {
+                    Log.d(TAG, "Skipping sensitive SMS from $sender")
+                    return@forEach
+                }
 
-            val body = message.messageBody
-            if (SENSITIVE_REGEX.matches(body)) {
-                Log.d(TAG, "Skipping sensitive SMS from $sender")
-                return@forEach
+                val timestampMillis = parts.first().timestampMillis
+                val receivedAt = DateTimeFormatter.ISO_LOCAL_DATE_TIME
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(timestampMillis))
+
+                val workData = Data.Builder()
+                    .putString("sender", sender)
+                    .putString("body", body)
+                    .putString("received_at", receivedAt)
+                    .build()
+
+                val work = OneTimeWorkRequestBuilder<SmsForwardWorker>()
+                    .setInputData(workData)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .build()
+
+                WorkManager.getInstance(context).enqueue(work)
+                Log.d(TAG, "SMS queued for forwarding from $sender (${parts.size} part(s))")
             }
-
-            val receivedAt = DateTimeFormatter.ISO_LOCAL_DATE_TIME
-                .withZone(ZoneId.systemDefault())
-                .format(Instant.ofEpochMilli(message.timestampMillis))
-
-            val workData = Data.Builder()
-                .putString("sender", sender)
-                .putString("body", body)
-                .putString("received_at", receivedAt)
-                .build()
-
-            val work = OneTimeWorkRequestBuilder<SmsForwardWorker>()
-                .setInputData(workData)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-
-            WorkManager.getInstance(context).enqueue(work)
-            Log.d(TAG, "SMS queued for forwarding from $sender")
-        }
     }
 }

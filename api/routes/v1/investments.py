@@ -69,6 +69,7 @@ class PortfolioSummary(BaseModel):
 
 _TYPE_LABELS = {
     "stock":       "Stocks",
+    "etf":         "ETFs",
     "mutual_fund": "Mutual Funds",
     "us_stock":    "US Stocks",
     "nps":         "NPS",
@@ -77,10 +78,7 @@ _TYPE_LABELS = {
     "fd":          "Fixed Deposits",
 }
 
-# ETFs are equities bought/sold the same way as stocks on the same broker
-# (Groww shows them in one "Stocks" list) — grouping them separately here was
-# just a source of confusion, not a meaningful distinction for this view.
-_TYPE_GROUP = {"etf": "stock"}
+_TYPE_GROUP: dict[str, str] = {}
 
 
 @router.get("/portfolio", response_model=PortfolioSummary)

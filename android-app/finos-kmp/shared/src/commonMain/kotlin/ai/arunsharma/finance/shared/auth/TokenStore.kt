@@ -39,6 +39,8 @@ class TokenStore {
         }
     }
 
+    fun hasServerUrl(): Boolean = settings.getStringOrNull(KEY_SERVER_URL)?.isNotBlank() == true
+
     fun loadServerUrl(): String =
         settings.getStringOrNull(KEY_SERVER_URL)
             ?.takeIf { it.isNotBlank() }

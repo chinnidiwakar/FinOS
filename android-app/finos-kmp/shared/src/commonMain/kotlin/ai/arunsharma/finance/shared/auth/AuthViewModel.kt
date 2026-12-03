@@ -22,7 +22,9 @@ class AuthViewModel(
     private val _loginState = MutableStateFlow<UiState<Unit>?>(null)
     val loginState: StateFlow<UiState<Unit>?> = _loginState.asStateFlow()
 
-    private val _serverUrl = MutableStateFlow(tokenStore.loadServerUrl())
+    private val _serverUrl = MutableStateFlow(
+        if (tokenStore.hasServerUrl()) tokenStore.loadServerUrl() else ""
+    )
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
 
     init {
@@ -41,16 +43,23 @@ class AuthViewModel(
 
     fun setServerUrl(url: String) {
         tokenStore.saveServerUrl(url)
-        _serverUrl.value = tokenStore.loadServerUrl()
+        _serverUrl.value = if (tokenStore.hasServerUrl()) tokenStore.loadServerUrl() else ""
     }
 
     fun login(email: String, password: String, serverUrl: String? = null) {
-        if (serverUrl != null) {
-            setServerUrl(serverUrl)
+        val effectiveUrl = (serverUrl ?: _serverUrl.value).trim()
+        if (effectiveUrl.isEmpty()) {
+            _loginState.value = UiState.Error("Please enter your Server URL (e.g. https://your-server or http://192.168.x.x:8000).")
+            return
         }
+        if (email.isBlank() || password.isBlank()) {
+            _loginState.value = UiState.Error("Please enter your email and password.")
+            return
+        }
+        setServerUrl(effectiveUrl)
         viewModelScope.launch {
             _loginState.value = UiState.Loading
-            authRepo.login(email, password).fold(
+            authRepo.login(email.trim(), password).fold(
                 onSuccess = {
                     _loginState.value = UiState.Success(Unit)
                     _isLoggedIn.value = true

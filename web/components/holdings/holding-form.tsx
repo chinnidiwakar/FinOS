@@ -53,6 +53,7 @@ export interface HoldingFormData {
   purity: string;
   form_type: string;
   invested_value: string;
+  purchase_date: string;
   // NPS fields
   scheme_code: string;
   tier: string;
@@ -128,6 +129,9 @@ function formDataToHolding(f: HoldingFormData) {
       const g = parseFloat(f.quantity_grams || "0");
       if (g > 0) metadata.average_price = Math.round((iv / g) * 100) / 100;
     }
+    if (f.purchase_date) {
+      metadata.purchase_date = f.purchase_date;
+    }
   }
 
   if (f.holding_type === "fd") {
@@ -167,6 +171,7 @@ function holdingToFormData(h: Holding): HoldingFormData {
     purity:         String(m?.purity ?? ""),
     form_type:      String(m?.form ?? ""),
     invested_value: String(m?.invested_value ?? ""),
+    purchase_date:  String(m?.purchase_date ?? ""),
     scheme_code:    String(m?.scheme_code ?? ""),
     tier:           String(m?.tier ?? "Tier I"),
     units:          String(m?.units ?? ""),
@@ -195,7 +200,7 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
       nickname: "", institution: "", currency: "INR", is_asset: true,
       account_number: "", ifsc_code: "",
       last4: "", credit_limit: "", statement_day: "", due_days: "",
-      metal: "gold", platform: "", quantity_grams: "", purity: "", form_type: "", invested_value: "",
+      metal: "gold", platform: "", quantity_grams: "", purity: "", form_type: "", invested_value: "", purchase_date: "",
       scheme_code: "", tier: "Tier I", units: "",
       principal_amount: "", interest_rate: "", start_date: "", maturity_date: "",
       opening_date: "",
@@ -565,6 +570,16 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
                 </SelectContent>
               </Select>
             </div>
+            {!editMode && (
+              <div className="space-y-1.5">
+                <Label>Purchase Date (optional)</Label>
+                <Input
+                  type="date"
+                  value={form.purchase_date}
+                  onChange={e => set("purchase_date")(e.target.value)}
+                />
+              </div>
+            )}
           </div>
           <p className="text-xs text-muted-foreground mt-3">
             Value is auto-priced daily from live India retail rates and tracks Invested vs. Current P&amp;L.
