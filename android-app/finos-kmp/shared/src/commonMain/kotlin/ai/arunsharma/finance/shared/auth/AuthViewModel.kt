@@ -16,7 +16,7 @@ class AuthViewModel(
     private val sessionEventBus: SessionEventBus,
 ) : ViewModel() {
 
-    private val _isLoggedIn = MutableStateFlow(tokenStore.hasToken())
+    private val _isLoggedIn = MutableStateFlow(tokenStore.hasToken() && tokenStore.hasServerUrl())
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
 
     private val _loginState = MutableStateFlow<UiState<Unit>?>(null)

@@ -38,7 +38,11 @@ class SmsSenderConfigWorker(
         }
 
         try {
-            val baseUrl = tokenStore.loadServerUrl()
+            val baseUrl = tokenStore.loadServerUrl().takeIf { it.isNotBlank() }
+            if (baseUrl == null) {
+                Log.d(TAG, "No Server URL configured — skipping sender-config sync")
+                return@withContext Result.success()
+            }
             val conn = (URL("$baseUrl$SENDERS_PATH").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("X-API-Key", smsToken)

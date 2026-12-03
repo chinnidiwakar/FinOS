@@ -45,7 +45,10 @@ class FinosApi(tokenStore: TokenStore, sessionEventBus: SessionEventBus) {
         }
         install(sessionExpiryPlugin)
         defaultRequest {
-            url(tokenStore.loadServerUrl())
+            val base = tokenStore.loadServerUrl()
+            if (base.isNotBlank()) {
+                url(base)
+            }
         }
     }
 }

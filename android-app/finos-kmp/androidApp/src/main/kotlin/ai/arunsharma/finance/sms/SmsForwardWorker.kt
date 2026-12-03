@@ -48,7 +48,11 @@ class SmsForwardWorker(
                 put("received_at", receivedAt)
             }.toString()
 
-            val baseUrl = tokenStore.loadServerUrl()
+            val baseUrl = tokenStore.loadServerUrl().takeIf { it.isNotBlank() }
+            if (baseUrl == null) {
+                Log.w(TAG, "No Server URL configured — SMS from $sender not forwarded")
+                return@withContext Result.failure()
+            }
             val conn = (URL("$baseUrl$INGEST_PATH").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")

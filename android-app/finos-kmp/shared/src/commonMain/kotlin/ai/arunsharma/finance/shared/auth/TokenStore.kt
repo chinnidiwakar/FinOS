@@ -10,11 +10,9 @@ private const val KEY_SERVER_URL = "finos_server_url"
 
 class TokenStore {
     companion object {
-        const val DEFAULT_SERVER_URL = "http://10.0.2.2:8000"
-
         fun normalizeServerUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isEmpty()) return DEFAULT_SERVER_URL
+            if (trimmed.isEmpty()) return ""
             return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
                 trimmed
             } else {
@@ -45,7 +43,7 @@ class TokenStore {
         settings.getStringOrNull(KEY_SERVER_URL)
             ?.takeIf { it.isNotBlank() }
             ?.let(::normalizeServerUrl)
-            ?: DEFAULT_SERVER_URL
+            ?: ""
 
     fun loadServerHost(): String =
         loadServerUrl().removePrefix("https://").removePrefix("http://")
