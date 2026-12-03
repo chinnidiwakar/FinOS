@@ -39,6 +39,7 @@ htmlcov/
 
 # Raw bank statements — contain personal financial data
 data/
+sensdata/
 tests/parsers/fixtures/*.pdf
 tests/parsers/fixtures/*.csv
 

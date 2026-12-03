@@ -46,10 +46,17 @@ export interface HoldingFormData {
   credit_limit: string;
   statement_day: string;
   due_days: string;
-  // Gold fields
+  // Gold & Silver fields
+  metal: string;
+  platform: string;
   quantity_grams: string;
   purity: string;
   form_type: string;
+  invested_value: string;
+  // NPS fields
+  scheme_code: string;
+  tier: string;
+  units: string;
   // FD fields
   principal_amount: string;
   interest_rate: string;
@@ -59,8 +66,9 @@ export interface HoldingFormData {
   opening_date: string;
 }
 
-const GOLD_PURITIES = ["24K", "22K", "18K", "Other"];
-const GOLD_FORMS = ["Jewellery", "Coins", "Bar", "SGB", "Digital", "Other"];
+const GOLD_PURITIES = ["24K", "22K", "18K", "999", "Other"];
+const GOLD_FORMS = ["Digital", "Jewellery", "Coins", "Bar", "SGB", "Other"];
+const GOLD_PLATFORMS = ["Paytm / MMTC-PAMP", "SafeGold", "Gullak", "Jar", "Physical", "SGB", "Other"];
 
 function formDataToHolding(f: HoldingFormData) {
   const metadata: Record<string, unknown> = {};
@@ -71,6 +79,21 @@ function formDataToHolding(f: HoldingFormData) {
   }
   if (RETIREMENT_TYPES.has(f.holding_type) && f.account_number) {
     metadata.account_number = f.account_number;
+    if (f.holding_type === "nps") {
+      metadata.pran_last4 = f.account_number.slice(-4);
+    }
+  }
+  if (f.holding_type === "nps") {
+    if (f.scheme_code) metadata.scheme_code = f.scheme_code.trim().toUpperCase();
+    if (f.tier) metadata.tier = f.tier;
+    if (f.units) {
+      const u = parseFloat(f.units);
+      metadata.units = u;
+      metadata.quantity = u;
+    }
+    if (f.invested_value) metadata.invested_value = parseFloat(f.invested_value);
+    const mAsset = f.nickname.match(/\bSCHEME\s+([ECGA])\b/i);
+    if (mAsset) metadata.asset_class = mAsset[1].toUpperCase();
   }
   if (f.holding_type === "ppf" && f.opening_date) {
     metadata.opening_date = f.opening_date;
@@ -90,9 +113,21 @@ function formDataToHolding(f: HoldingFormData) {
   }
 
   if (f.holding_type === "gold") {
-    if (f.quantity_grams) metadata.quantity_grams = parseFloat(f.quantity_grams);
+    metadata.metal = f.metal || "gold";
+    if (f.platform)       metadata.platform       = f.platform;
+    if (f.quantity_grams) {
+      const g = parseFloat(f.quantity_grams);
+      metadata.quantity_grams = g;
+      metadata.quantity = g;
+    }
     if (f.purity)         metadata.purity         = f.purity;
     if (f.form_type)      metadata.form           = f.form_type;
+    if (f.invested_value) {
+      const iv = parseFloat(f.invested_value);
+      metadata.invested_value = iv;
+      const g = parseFloat(f.quantity_grams || "0");
+      if (g > 0) metadata.average_price = Math.round((iv / g) * 100) / 100;
+    }
   }
 
   if (f.holding_type === "fd") {
@@ -126,9 +161,15 @@ function holdingToFormData(h: Holding): HoldingFormData {
     credit_limit:   String(m?.credit_limit ?? ""),
     statement_day:  String(m?.statement_day ?? ""),
     due_days:       String(m?.due_days_after_statement ?? ""),
+    metal:          String(m?.metal ?? "gold"),
+    platform:       String(m?.platform ?? ""),
     quantity_grams: String(m?.quantity_grams ?? ""),
     purity:         String(m?.purity ?? ""),
     form_type:      String(m?.form ?? ""),
+    invested_value: String(m?.invested_value ?? ""),
+    scheme_code:    String(m?.scheme_code ?? ""),
+    tier:           String(m?.tier ?? "Tier I"),
+    units:          String(m?.units ?? ""),
     principal_amount: String(m?.principal_amount ?? ""),
     interest_rate:    String(m?.interest_rate ?? ""),
     start_date:       String(m?.start_date ?? ""),
@@ -154,7 +195,8 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
       nickname: "", institution: "", currency: "INR", is_asset: true,
       account_number: "", ifsc_code: "",
       last4: "", credit_limit: "", statement_day: "", due_days: "",
-      quantity_grams: "", purity: "", form_type: "",
+      metal: "gold", platform: "", quantity_grams: "", purity: "", form_type: "", invested_value: "",
+      scheme_code: "", tier: "Tier I", units: "",
       principal_amount: "", interest_rate: "", start_date: "", maturity_date: "",
       opening_date: "",
       ...prefill,
@@ -280,6 +322,46 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
                 maxLength={form.holding_type === "nps" ? 12 : undefined}
               />
             </div>
+            {form.holding_type === "nps" && (
+              <>
+                <div className="space-y-1.5">
+                  <Label>Tier</Label>
+                  <Select value={form.tier || "Tier I"} onValueChange={set("tier")}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Tier I">Tier I</SelectItem>
+                      <SelectItem value="Tier II">Tier II</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Scheme Code (npsnav.in)</Label>
+                  <Input
+                    placeholder="e.g. SM008018"
+                    value={form.scheme_code}
+                    onChange={e => set("scheme_code")(e.target.value.toUpperCase())}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Units</Label>
+                  <Input
+                    type="number" min={0} step="0.0001"
+                    placeholder="e.g. 1848.5924"
+                    value={form.units}
+                    onChange={e => set("units")(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 col-span-2">
+                  <Label>Total Invested / Contribution (₹, optional)</Label>
+                  <Input
+                    type="number" min={0} step="0.01"
+                    placeholder="e.g. 75000"
+                    value={form.invested_value}
+                    onChange={e => set("invested_value")(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
             {isPPF && (
               <div className="space-y-1.5">
                 <Label>Opening date (optional)</Label>
@@ -421,20 +503,48 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
         </div>
       )}
 
-      {/* Gold fields */}
+      {/* Gold & Silver fields */}
       {isGold && (
         <div className="border-t pt-4">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-3">
-            Gold Details
+            Gold &amp; Silver Details
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <Label>Quantity (grams, optional)</Label>
+              <Label>Metal</Label>
+              <Select value={form.metal || "gold"} onValueChange={set("metal")}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="gold">Gold</SelectItem>
+                  <SelectItem value="silver">Silver</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Platform / Brand (optional)</Label>
+              <Select value={form.platform} onValueChange={set("platform")}>
+                <SelectTrigger><SelectValue placeholder="Select platform" /></SelectTrigger>
+                <SelectContent>
+                  {GOLD_PLATFORMS.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Quantity (grams)</Label>
               <Input
                 type="number" min={0} step="0.0001"
-                placeholder="e.g. 50.1234"
+                placeholder="e.g. 5.1234"
                 value={form.quantity_grams}
                 onChange={e => set("quantity_grams")(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Invested Amount (₹, optional)</Label>
+              <Input
+                type="number" min={0} step="0.01"
+                placeholder="e.g. 5000"
+                value={form.invested_value}
+                onChange={e => set("invested_value")(e.target.value)}
               />
             </div>
             <div className="space-y-1.5">
@@ -446,7 +556,7 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5">
               <Label>Form (optional)</Label>
               <Select value={form.form_type} onValueChange={set("form_type")}>
                 <SelectTrigger><SelectValue placeholder="Select form" /></SelectTrigger>
@@ -457,9 +567,7 @@ export function HoldingForm({ initial, prefill, onSave, onCancel, editMode = fal
             </div>
           </div>
           <p className="text-xs text-muted-foreground mt-3">
-            If you set quantity, value can be auto-priced daily from live gold rates
-            (purity-adjusted) — see &quot;Update Balance&quot; on this account. Manual override
-            always stays available.
+            Value is auto-priced daily from live India retail rates and tracks Invested vs. Current P&amp;L.
           </p>
         </div>
       )}

@@ -150,6 +150,14 @@ async def lifespan(app: FastAPI):
         id="mfcentral_sync",
         replace_existing=True,
     )
+    # NPS daily NAV repricing via npsnav.in (22:00 IST = 16:30 UTC).
+    from api.services.nps_nav import run_nps_nav_job
+    scheduler.add_job(
+        locked("nps_nav_sync", run_nps_nav_job, ttl=300),
+        trigger=CronTrigger(hour=16, minute=30, timezone="UTC"),
+        id="nps_nav_sync",
+        replace_existing=True,
+    )
     start_scheduler()
     yield
     shutdown_scheduler()

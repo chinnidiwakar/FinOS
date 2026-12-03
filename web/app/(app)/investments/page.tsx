@@ -190,8 +190,10 @@ export default async function InvestmentsPage({
           <CardContent className="flex flex-col items-center justify-center py-16 gap-3 text-muted-foreground">
             <RefreshCw className="h-10 w-10 opacity-30" />
             <p className="text-sm font-medium">No investment data yet</p>
-            <p className="text-xs text-center max-w-xs">
-              Ask Claude: <em>&quot;sync my Groww investments&quot;</em> and <em>&quot;sync my mutual funds&quot;</em>
+            <p className="text-xs text-center max-w-sm">
+              Connect <Link href="/connections" className="underline text-primary">Zerodha / Groww / MFCentral</Link> for stocks &amp; mutual funds, or add holdings in{" "}
+              <Link href="/investments/nps" className="underline text-primary">NPS</Link> and{" "}
+              <Link href="/investments/gold" className="underline text-primary">Gold &amp; Silver</Link>.
             </p>
           </CardContent>
         </Card>

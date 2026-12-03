@@ -1,22 +1,10 @@
 """
-Gold valuation: fetch a real India-market 24K gold rate (INR/gram, by city)
-from Groww's public web-asset feed, purity-adjust, then push it onto gold
-holdings as a valuation — either on demand
-(POST /v1/holdings/{id}/valuations/auto) or via the daily Cron job below.
-Both write through upsert_holding_valuation with source="gold_price_api" so
-they're distinguishable from a real manual entry.
-
-Previously this combined two international spot/forex APIs (gold-api.com +
-open.er-api.com) and approximated India's import duty + GST on top — that
-understated a real digital-gold platform's (Gullak) displayed 24K rate by
-~18.75%, and even the corrected duty+GST approximation still carried a small
-unmodeled-margin residual. Switched 2026-06-19 to this Groww feed instead: a
-real published India retail rate (no synthetic tax modeling needed), and it
-lands within ~0.2% of the Gullak comparison that exposed the original bug.
-
-Caveat: this is an undocumented internal web asset (no official API contract,
-no versioning) — more fragile than a real API product. If it 404s or changes
-shape, that's the first thing to check.
+Gold & Silver valuation: fetch India-market 24K gold rate (INR/gram, by city)
+from Groww's public web-asset feed (no auth required) and 999 silver rate,
+with Redis 24h fallback caching, purity-adjust, and push onto gold/silver
+holdings as a valuation — either on demand (POST /v1/holdings/{id}/valuations/auto)
+or via the daily Cron job below. Both write through upsert_holding_valuation
+with source="gold_price_api" so they're distinguishable from a manual entry.
 """
 
 import logging
@@ -33,31 +21,106 @@ from api.repos.holdings import upsert_holding_valuation
 logger = logging.getLogger(__name__)
 
 _GROWW_GOLD_RATES_URL = "https://resources.groww.in/web-assets/json/growth/gold-rates.json"
-# Mumbai: India's bullion trade hub, the conventional reference city for
-# "the" national gold rate (most cities cluster within ~1.7% of it anyway).
+_GOLDPRICE_INR_URL = "https://data-asg.goldprice.org/dbXRates/INR"
+_TROY_OZ_TO_GRAMS = Decimal("31.1034768")
+# India retail bullion landed factor over international spot (customs + GST)
+_INDIA_BULLION_FACTOR = Decimal("1.09")
 _DEFAULT_CITY = "Mumbai"
+_CACHE_TTL_SECONDS = 86400
 
-# Jewellery is rarely pure 24K; scale the 24K rate down accordingly.
-# Unset/"Other" purity is treated as 24K. This still won't exactly match a
-# jeweller's buy-back quote — making charges and dealer margin aren't modeled.
 PURITY_FACTORS = {
     "24K": Decimal("1.0"),
     "22K": Decimal("0.916"),
     "18K": Decimal("0.75"),
+    "999": Decimal("1.0"),
 }
 
 
+async def _cache_rate(key: str, val: Decimal) -> None:
+    try:
+        from api.core.redis import get_redis
+        redis = await get_redis()
+        await redis.setex(key, _CACHE_TTL_SECONDS, str(val))
+    except Exception:
+        pass
+
+
+async def _get_cached_rate(key: str) -> Decimal | None:
+    try:
+        from api.core.redis import get_redis
+        redis = await get_redis()
+        raw = await redis.get(key)
+        if raw:
+            return Decimal(raw.decode() if isinstance(raw, bytes) else raw)
+    except Exception:
+        pass
+    return None
+
+
 async def fetch_india_24k_price_per_gram(city: str = _DEFAULT_CITY) -> Decimal:
-    """Today's 24K gold rate (INR/gram) for `city`, falling back to the feed's first entry if not found."""
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.get(_GROWW_GOLD_RATES_URL)
-    resp.raise_for_status()
-    rates = resp.json()["rates"]
-    for row in rates:
-        if row["city"].strip().lower() == city.strip().lower():
-            return Decimal(str(row["todayPrice"]))
-    logger.warning("gold price: city %r not in Groww feed, falling back to %r", city, rates[0]["city"])
-    return Decimal(str(rates[0]["todayPrice"]))
+    """Today's 24K gold rate (INR/gram) for `city`, with Redis cache fallback."""
+    cache_key = f"finos:metal_rate:gold_24k:{city.strip().lower()}"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(_GROWW_GOLD_RATES_URL)
+        resp.raise_for_status()
+        rates = resp.json()["rates"]
+        price: Decimal | None = None
+        for row in rates:
+            if row["city"].strip().lower() == city.strip().lower():
+                price = Decimal(str(row["todayPrice"]))
+                break
+        if price is None:
+            logger.warning("gold price: city %r not in Groww feed, falling back to %r", city, rates[0]["city"])
+            price = Decimal(str(rates[0]["todayPrice"]))
+        await _cache_rate(cache_key, price)
+        return price
+    except Exception:
+        cached = await _get_cached_rate(cache_key)
+        if cached is not None:
+            logger.warning("gold price: upstream failed, using cached 24K rate %s", cached)
+            return cached
+        raise
+
+
+async def fetch_india_silver_price_per_gram() -> Decimal:
+    """Today's 999 Silver rate (INR/gram), with Redis cache fallback."""
+    cache_key = "finos:metal_rate:silver_999"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(_GOLDPRICE_INR_URL, headers={"User-Agent": "Mozilla/5.0"})
+        resp.raise_for_status()
+        items = resp.json().get("items") or []
+        if not items or not items[0].get("xagPrice"):
+            raise ValueError("Missing xagPrice in silver feed")
+        xag_per_oz = Decimal(str(items[0]["xagPrice"]))
+        price = ((xag_per_oz / _TROY_OZ_TO_GRAMS) * _INDIA_BULLION_FACTOR).quantize(Decimal("0.01"))
+        await _cache_rate(cache_key, price)
+        return price
+    except Exception:
+        cached = await _get_cached_rate(cache_key)
+        if cached is not None:
+            logger.warning("silver price: upstream failed, using cached rate %s", cached)
+            return cached
+        raise
+
+
+async def get_live_metal_rates() -> dict:
+    """Return live INR/gram rates for Gold (24K/22K/18K) and Silver (999)."""
+    gold_24k = await fetch_india_24k_price_per_gram()
+    silver_999: Decimal | None = None
+    try:
+        silver_999 = await fetch_india_silver_price_per_gram()
+    except Exception:
+        logger.debug("silver rate unavailable", exc_info=True)
+    return {
+        "gold_24k": float(gold_24k.quantize(Decimal("0.01"))),
+        "gold_22k": float((gold_24k * PURITY_FACTORS["22K"]).quantize(Decimal("0.01"))),
+        "gold_18k": float((gold_24k * PURITY_FACTORS["18K"]).quantize(Decimal("0.01"))),
+        "silver_999": float(silver_999) if silver_999 is not None else None,
+        "currency": "INR",
+        "unit": "gram",
+    }
 
 
 def _price_per_gram_inr(price_24k: Decimal, purity: str | None) -> Decimal:
@@ -72,14 +135,28 @@ async def gold_price_per_gram_inr(purity: str | None) -> Decimal:
 
 
 async def apply_auto_valuation(
-    session: AsyncSession, holding: Holding, price_24k: Decimal,
+    session: AsyncSession,
+    holding: Holding,
+    price_24k: Decimal | None = None,
+    silver_999: Decimal | None = None,
 ) -> Decimal:
-    """Price one gold holding from an already-fetched 24K rate and write a valuation."""
-    quantity_grams = Decimal(str(holding.metadata_.get("quantity_grams") or 0))
+    """Price one gold/silver holding from live rate and write a valuation."""
+    meta = dict(holding.metadata_ or {})
+    quantity_grams = Decimal(str(meta.get("quantity_grams") or 0))
     if quantity_grams <= 0:
         raise ValueError("Holding has no quantity_grams set — nothing to price")
-    price_per_gram = _price_per_gram_inr(price_24k, holding.metadata_.get("purity"))
-    value = quantity_grams * price_per_gram
+    metal = str(meta.get("metal") or "gold").lower()
+    if metal == "silver":
+        base_rate = silver_999 if silver_999 is not None else await fetch_india_silver_price_per_gram()
+        price_per_gram = base_rate
+    else:
+        base_rate = price_24k if price_24k is not None else await fetch_india_24k_price_per_gram()
+        price_per_gram = _price_per_gram_inr(base_rate, meta.get("purity"))
+
+    value = (quantity_grams * price_per_gram).quantize(Decimal("0.01"))
+    meta["quantity"] = float(quantity_grams)
+    meta["unit_price"] = float(price_per_gram.quantize(Decimal("0.01")))
+    holding.metadata_ = meta
     await upsert_holding_valuation(session, holding.id, date.today(), value, source="gold_price_api")
     return value
 
@@ -88,9 +165,8 @@ async def apply_auto_valuation(
 
 async def run_gold_price_job() -> None:
     """
-    APScheduler entry point — auto-price every gold holding with quantity_grams
-    set, across all persons. Fetches the rate ONCE for the whole run (not once
-    per holding) and reuses it.
+    APScheduler entry point — auto-price every gold/silver holding with
+    quantity_grams set, across all persons. Fetches rates ONCE per run.
     """
     from api.core.database import AsyncSessionLocal
     from api.repos.persons import list_persons
@@ -98,8 +174,13 @@ async def run_gold_price_job() -> None:
     try:
         price_24k = await fetch_india_24k_price_per_gram()
     except Exception:
-        logger.exception("gold price job: failed to fetch upstream rate — skipping run")
+        logger.exception("gold price job: failed to fetch upstream gold rate — skipping run")
         return
+
+    try:
+        silver_999 = await fetch_india_silver_price_per_gram()
+    except Exception:
+        silver_999 = None
 
     async with AsyncSessionLocal() as db:
         persons = await list_persons(db)
@@ -115,10 +196,13 @@ async def run_gold_price_job() -> None:
             for holding in result.scalars():
                 if not holding.metadata_.get("quantity_grams"):
                     continue
+                if str(holding.metadata_.get("metal") or "gold").lower() == "silver" and silver_999 is None:
+                    continue
                 try:
-                    await apply_auto_valuation(db, holding, price_24k)
+                    await apply_auto_valuation(db, holding, price_24k=price_24k, silver_999=silver_999)
                     priced += 1
                 except Exception:
                     logger.exception("gold price job: failed for holding %s", holding.id)
         if priced:
-            logger.info("gold price job: priced %d holding(s)", priced)
+            await db.commit()
+    logger.info("gold price job: priced %d gold/silver holding(s)", priced)

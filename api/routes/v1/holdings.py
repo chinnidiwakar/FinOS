@@ -1,7 +1,11 @@
 import logging
+import tempfile
+from decimal import Decimal
+from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
 from api.core.deps import DB, PersonID
@@ -13,7 +17,12 @@ from api.repos.holdings import (
 )
 from api.schemas.holdings import HoldingCreate, HoldingRead, HoldingUpdate, HoldingValuationCreate
 from api.services.email_ingest import build_client_for_connection, reconcile_unresolved
-from api.services.gold_price import apply_auto_valuation, fetch_india_24k_price_per_gram
+from api.services.gold_price import (
+    apply_auto_valuation, fetch_india_24k_price_per_gram, get_live_metal_rates,
+)
+from api.services.nps_nav import (
+    apply_nps_auto_valuation, fetch_nps_schemes, fetch_scheme_nav,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -33,6 +42,127 @@ async def get_holdings(
     return await _with_balances(
         db, await list_holdings(db, person_id, only_accounts=accounts_only)
     )
+
+
+class MetalPurchaseCreate(BaseModel):
+    grams: float
+    total_cost_inr: float
+
+
+@router.get("/metals/rates")
+async def get_metals_rates(person_id: PersonID):
+    try:
+        return await get_live_metal_rates()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Couldn't fetch metal rates: {e}")
+
+
+@router.post("/gold/upload-invoice")
+async def upload_metal_invoice(
+    db: DB,
+    person_id: PersonID,
+    file: UploadFile = File(...),
+):
+    from parsers.mmtc_pamp_pdf import parse_mmtc_pamp_invoice
+    from sync.precious_metals_sync import sync_mmtc_pamp_invoice
+
+    content = await file.read()
+    suffix = Path(file.filename or "invoice.pdf").suffix or ".pdf"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+    try:
+        parsed = parse_mmtc_pamp_invoice(tmp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if parsed is None:
+        raise HTTPException(status_code=400, detail="Unrecognized MMTC-PAMP / Paytm Gold/Silver invoice PDF")
+    return await sync_mmtc_pamp_invoice(db, person_id, parsed)
+
+
+@router.get("/nps/schemes")
+async def list_nps_schemes(person_id: PersonID, q: str = Query(default="")):
+    try:
+        schemes = await fetch_nps_schemes()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Couldn't fetch NPS schemes from npsnav.in: {e}")
+    query = q.strip().lower()
+    if query:
+        schemes = [
+            s for s in schemes
+            if query in s["scheme_code"].lower() or query in s["scheme_name"].lower()
+        ]
+    return schemes[:50]
+
+
+@router.post("/nps/refresh-all")
+async def refresh_all_nps_navs(db: DB, person_id: PersonID):
+    holdings = [
+        h for h in await list_holdings(db, person_id)
+        if h.holding_type == "nps" and h.is_active
+        and (h.metadata_ or {}).get("scheme_code")
+        and ((h.metadata_ or {}).get("units") or (h.metadata_ or {}).get("quantity"))
+    ]
+    updated = 0
+    for h in holdings:
+        try:
+            await apply_nps_auto_valuation(db, h)
+            updated += 1
+        except Exception:
+            logger.warning("nps/refresh-all: failed for holding %s", h.id, exc_info=True)
+    if updated:
+        await db.commit()
+    return {"updated": updated}
+
+
+@router.post("/nps/upload")
+async def upload_nps_statement(
+    db: DB,
+    person_id: PersonID,
+    file: UploadFile = File(...),
+    password: str | None = Form(default=None),
+):
+    from parsers.nps_statement_pdf import parse_protean_nps_pdf
+    from sync.nps_sync import sync_nps_statement
+
+    content = await file.read()
+    suffix = Path(file.filename or "nps.pdf").suffix or ".pdf"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+
+    try:
+        candidates: list[str | None] = []
+        if password:
+            candidates.append(password.strip())
+        candidates.append(None)
+        # Also try PRAN from filename if present (e.g. 1118808791_Oct2026.pdf)
+        stem_digits = "".join(ch for ch in Path(file.filename or "").stem if ch.isdigit())
+        if len(stem_digits) >= 8:
+            candidates.append(stem_digits)
+        # Also try DOB from statement_secrets if configured
+        try:
+            from api.repos.statement_secrets import get_dob
+            dob = await get_dob(db, person_id)
+            if dob:
+                candidates.extend([dob.strftime("%d%m%Y"), dob.strftime("%d-%m-%Y")])
+        except Exception:
+            pass
+
+        parsed = None
+        for pw in candidates:
+            parsed = parse_protean_nps_pdf(tmp_path, password=pw)
+            if parsed is not None:
+                break
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if parsed is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not parse Protean NPS PDF (check password if the PDF is encrypted)",
+        )
+    return await sync_nps_statement(db, person_id, parsed)
 
 
 @router.get("/{holding_id}", response_model=HoldingRead)
@@ -91,8 +221,21 @@ async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
         is_asset=body.is_asset,
         metadata=body.metadata,
     )
+    if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
+        try:
+            await apply_auto_valuation(db, h)
+            await db.commit()
+        except Exception:
+            logger.debug("post_holding: gold auto-valuation skipped", exc_info=True)
+    elif h.holding_type == "nps" and h.metadata_.get("scheme_code") and (h.metadata_.get("units") or h.metadata_.get("quantity")):
+        try:
+            await apply_nps_auto_valuation(db, h)
+            await db.commit()
+        except Exception:
+            logger.debug("post_holding: nps auto-valuation skipped", exc_info=True)
     reconciled = await _try_reconcile(db, person_id, body.metadata)
-    return holding_to_read(h, reconciled=reconciled)
+    snap = (await get_latest_valuations(db, [h.id])).get(h.id)
+    return holding_to_read(h, snap, reconciled=reconciled)
 
 
 @router.patch("/{holding_id}", response_model=HoldingRead)
@@ -107,6 +250,18 @@ async def patch_holding(holding_id: UUID, body: HoldingUpdate, db: DB, person_id
         is_active=body.is_active,
         metadata=body.metadata,
     )
+    if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
+        try:
+            await apply_auto_valuation(db, h)
+            await db.commit()
+        except Exception:
+            logger.debug("patch_holding: gold auto-valuation skipped", exc_info=True)
+    elif h.holding_type == "nps" and h.metadata_.get("scheme_code") and (h.metadata_.get("units") or h.metadata_.get("quantity")):
+        try:
+            await apply_nps_auto_valuation(db, h)
+            await db.commit()
+        except Exception:
+            logger.debug("patch_holding: nps auto-valuation skipped", exc_info=True)
     return (await _with_balances(db, [h]))[0]
 
 
@@ -131,22 +286,54 @@ async def post_holding_valuation(holding_id: UUID, body: HoldingValuationCreate,
     return (await _with_balances(db, [h]))[0]
 
 
-@router.post("/{holding_id}/valuations/auto", response_model=HoldingRead)
-async def post_holding_valuation_auto(holding_id: UUID, db: DB, person_id: PersonID):
-    """
-    Gold only: fetch today's India 24K gold rate (Groww feed) and write a
-    purity-adjusted valuation (quantity_grams x price/gram), source="gold_price_api".
-    """
+@router.post("/{holding_id}/gold/add-purchase", response_model=HoldingRead)
+async def post_gold_add_purchase(
+    holding_id: UUID, body: MetalPurchaseCreate, db: DB, person_id: PersonID
+):
+    from sync.precious_metals_sync import add_metal_purchase
+
     h = await get_holding(db, holding_id, person_id)
     if h is None:
         raise HTTPException(status_code=404, detail="Holding not found")
     if h.holding_type != "gold":
-        raise HTTPException(status_code=400, detail="Auto-pricing is only available for gold holdings")
-    if not h.metadata_.get("quantity_grams"):
-        raise HTTPException(status_code=400, detail="Set a quantity (grams) on this holding first")
+        raise HTTPException(status_code=400, detail="Only gold/silver holdings support add-purchase")
     try:
-        price_24k = await fetch_india_24k_price_per_gram()
-    except (httpx.HTTPError, KeyError, ValueError) as e:
-        raise HTTPException(status_code=502, detail=f"Couldn't reach the gold price service: {e}")
-    await apply_auto_valuation(db, h, price_24k)
+        await add_metal_purchase(
+            db, h, Decimal(str(body.grams)), Decimal(str(body.total_cost_inr))
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return (await _with_balances(db, [h]))[0]
+
+
+@router.post("/{holding_id}/valuations/auto", response_model=HoldingRead)
+async def post_holding_valuation_auto(holding_id: UUID, db: DB, person_id: PersonID):
+    """
+    Gold/Silver or NPS: fetch live upstream rate (Groww/bullion feed or npsnav.in)
+    and write a valuation snapshot.
+    """
+    h = await get_holding(db, holding_id, person_id)
+    if h is None:
+        raise HTTPException(status_code=404, detail="Holding not found")
+
+    if h.holding_type == "gold":
+        if not h.metadata_.get("quantity_grams"):
+            raise HTTPException(status_code=400, detail="Set a quantity (grams) on this holding first")
+        try:
+            await apply_auto_valuation(db, h)
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            raise HTTPException(status_code=502, detail=f"Couldn't reach the metal price service: {e}")
+        await db.commit()
+        return (await _with_balances(db, [h]))[0]
+
+    if h.holding_type == "nps":
+        if not h.metadata_.get("scheme_code") or not (h.metadata_.get("units") or h.metadata_.get("quantity")):
+            raise HTTPException(status_code=400, detail="Set scheme_code and units on this NPS holding first")
+        try:
+            await apply_nps_auto_valuation(db, h)
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            raise HTTPException(status_code=502, detail=f"Couldn't reach npsnav.in: {e}")
+        await db.commit()
+        return (await _with_balances(db, [h]))[0]
+
+    raise HTTPException(status_code=400, detail="Auto-pricing is only available for gold/silver and NPS holdings")

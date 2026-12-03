@@ -38,7 +38,10 @@ export default async function UploadPage() {
         <h1 className="font-display text-2xl font-semibold tracking-tight">Upload Statement</h1>
         <p className="text-muted-foreground text-sm">
           Upload a bank statement to import transactions, or an HDFC PPF statement to
-          backfill your PPF balance history. Mutual fund holdings sync automatically via MFCentral.
+          backfill your PPF balance history. For Protean NPS statements and Paytm / MMTC-PAMP
+          Gold &amp; Silver invoices, upload them directly on the{" "}
+          <a href="/investments/nps" className="underline text-primary">NPS</a> or{" "}
+          <a href="/investments/gold" className="underline text-primary">Gold &amp; Silver</a> pages.
         </p>
       </div>
 

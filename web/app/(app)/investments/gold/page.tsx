@@ -1,16 +1,37 @@
 import { Coins } from "lucide-react";
-import { InvestmentTypeSection } from "../investment-type-section";
+import { getServerApi } from "@/lib/api/server";
+import type { Holding } from "@/lib/api";
+import { GoldClient } from "./gold-client";
 
 export const dynamic = "force-dynamic";
 
-export default function GoldPage() {
+export default async function GoldPage() {
+  const api = await getServerApi();
+  let holdings: Holding[] = [];
+  let rates = null;
+
+  try {
+    const [all, liveRates] = await Promise.all([
+      api.holdings.list(),
+      api.holdings.metalsRates().catch(() => null),
+    ]);
+    holdings = all.filter(h => h.holding_type === "gold");
+    rates = liveRates;
+  } catch {
+    // API offline
+  }
+
   return (
-    <InvestmentTypeSection
-      holdingType="gold"
-      label="Gold"
-      icon={Coins}
-      description="Physical gold, SGBs, and digital gold"
-      syncHint='Set a quantity (grams) and purity when adding — it gets auto-priced daily from live gold rates, or refresh on demand via "Update Balance".'
-    />
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <Coins className="h-6 w-6" /> Gold &amp; Silver
+        </h1>
+        <p className="text-muted-foreground text-sm">
+          Digital Gold/Silver (Paytm MMTC-PAMP, SafeGold, Gullak), SGBs, and physical bullion — with live pricing &amp; P&amp;L.
+        </p>
+      </div>
+      <GoldClient initialHoldings={holdings} initialRates={rates} />
+    </div>
   );
 }

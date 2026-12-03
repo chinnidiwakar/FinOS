@@ -100,13 +100,18 @@ _DISCOVERY_DOMAINS = [
     "@pnb.co.in",
     "@hsbc.co.in",
 
-    # --- Fintechs / neo-banks ---
+    # --- Fintechs / neo-banks / investments ---
     "@jupiter.money",
     "@fampay.in",
     "@niyo.co",
     "@onecard.app",
     "@go-scapia.com",
     "@slicepay.in",
+    "@proteantech.in",
+    "@cra-nsdl.com",
+    "@nsdl.co.in",
+    "@mmtcpamp.com",
+    "@paytm.com",
 ]
 # Known marketing/non-transaction senders detected via parser-gap analysis.
 # Excluded from the discovery query so they don't clog the activity log.
@@ -489,6 +494,39 @@ async def _process_statement_attachment(
     if bank == "cams":
         logger.info("email_ingest: CAMS CAS email received but ingestion is retired — skipping (person=%s)", person_id)
         return "skipped", 0, None
+
+    # Check investment PDFs (MMTC-PAMP Gold/Silver invoice, Protean NPS statement)
+    # before bank-account resolution, since they create/update their own holdings.
+    if filename.lower().endswith(".pdf"):
+        import tempfile
+        from pathlib import Path
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        try:
+            from parsers.mmtc_pamp_pdf import parse_mmtc_pamp_invoice
+            inv = parse_mmtc_pamp_invoice(tmp_path)
+            if inv is not None:
+                from sync.precious_metals_sync import sync_mmtc_pamp_invoice
+                res = await sync_mmtc_pamp_invoice(db, person_id, inv)
+                return ("inserted" if res["status"] != "duplicate" else "skipped"), (1 if res["status"] != "duplicate" else 0), None
+
+            from parsers.nps_statement_pdf import parse_protean_nps_pdf
+            dob_pw = await get_dob(db, person_id)
+            pw_candidates: list[str | None] = [None]
+            stem_digits = "".join(ch for ch in Path(filename).stem if ch.isdigit())
+            if len(stem_digits) >= 8:
+                pw_candidates.append(stem_digits)
+            if dob_pw:
+                pw_candidates.extend([dob_pw.strftime("%d%m%Y"), dob_pw.strftime("%d-%m-%Y")])
+            for pw in pw_candidates:
+                nps_parsed = parse_protean_nps_pdf(tmp_path, password=pw)
+                if nps_parsed is not None:
+                    from sync.nps_sync import sync_nps_statement
+                    res = await sync_nps_statement(db, person_id, nps_parsed)
+                    return "inserted", res["schemes_count"], res["pran_last4"]
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     last4 = _extract_last4(subject) or _extract_last4(filename)
 

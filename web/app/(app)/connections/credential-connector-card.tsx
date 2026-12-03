@@ -512,9 +512,19 @@ export function ZerodhaConnectorCard({ initial }: ZerodhaCardProps) {
 
         {showForm && (
           <div className="border rounded-md p-3 space-y-2.5 bg-muted/30">
-            <p className="text-xs text-muted-foreground">
-              Enter the API Key and API Secret from your Kite Connect app (<span className="font-mono">developers.kite.trade</span>).
-            </p>
+            <div className="text-xs text-muted-foreground space-y-1">
+              <p className="font-medium text-foreground">How to set up Zerodha (Kite Connect):</p>
+              <ol className="list-decimal list-inside space-y-0.5">
+                <li>Create a free Personal app at <span className="font-mono">developers.kite.trade</span>.</li>
+                <li>
+                  Set the app&apos;s <strong>Redirect URL</strong> to:{" "}
+                  <code className="bg-background px-1 py-0.5 rounded border text-[11px] break-all">
+                    {typeof window !== "undefined" ? `${window.location.origin}/api/v1/connectors/zerodha/callback` : "/api/v1/connectors/zerodha/callback"}
+                  </code>
+                </li>
+                <li>Paste your API Key &amp; API Secret below, save, then click <strong>Connect with Kite</strong>.</li>
+              </ol>
+            </div>
             <div className="space-y-1.5">
               <label className="text-xs font-medium">API Key</label>
               <input
