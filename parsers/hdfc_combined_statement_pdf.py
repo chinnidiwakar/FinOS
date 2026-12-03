@@ -47,6 +47,15 @@ _DETECT_MARKERS = ("customer id", "savings account details")
 _SECTION_START = "savings account details"
 _SECTION_END = "summary"
 _PAGE_FOOTER_RE = re.compile(r"^page \d+ of \d+$", re.IGNORECASE)
+_PAGE_HEADER_MARKERS = (
+    "customer id :",
+    "account branch :",
+    "account number :",
+    "account type :",
+    "statement from :",
+    "txn date narration withdrawals",
+    "opening balance :",
+)
 
 _TXN_LINE_RE = re.compile(
     r"^(\d{2}/\d{2}/\d{4})\s+"   # txn date
@@ -123,6 +132,10 @@ def _extract_transactions(lines: list[str]) -> list[ParsedTxn]:
             in_section = False
             continue
         if not stripped or _PAGE_FOOTER_RE.match(stripped):
+            continue
+        if any(marker in lower for marker in _PAGE_HEADER_MARKERS):
+            flush()
+            current = None
             continue
 
         m = _TXN_LINE_RE.match(stripped)
