@@ -68,6 +68,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
     },
     transactions: {
       list: (params?: {
+        txn_id?: string;
         account_id?: string;
         from_date?: string;
         to_date?: string;
@@ -77,6 +78,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
         needs_review?: boolean;
       }) => {
         const q = new URLSearchParams();
+        if (params?.txn_id)       q.set("txn_id", params.txn_id);
         if (params?.account_id)   q.set("account_id", params.account_id);
         if (params?.from_date)    q.set("from_date", params.from_date);
         if (params?.to_date)      q.set("to_date", params.to_date);
@@ -311,6 +313,12 @@ export function buildApi(options?: { sessionCookie?: string }) {
         f<MFCentralStatus>("/connectors/mfcentral", { method: "PUT", body: JSON.stringify(body) }),
       mfcentralSync: () => f<SyncResult>("/connectors/mfcentral/sync", { method: "POST" }),
       mfcentralDisconnect: () => f<{ ok: boolean }>("/connectors/mfcentral", { method: "DELETE" }),
+      zerodhaStatus: () => f<ZerodhaStatus>("/connectors/zerodha"),
+      zerodhaSave: (body: { api_key: string; api_secret: string }) =>
+        f<ZerodhaStatus>("/connectors/zerodha", { method: "PUT", body: JSON.stringify(body) }),
+      zerodhaLoginUrl: () => f<{ url: string }>("/connectors/zerodha/login-url"),
+      zerodhaSync: () => f<ZerodhaSyncResult>("/connectors/zerodha/sync", { method: "POST" }),
+      zerodhaDisconnect: () => f<{ ok: boolean }>("/connectors/zerodha", { method: "DELETE" }),
     },
     reconciliation: {
       summary: (from: string, to: string) =>
@@ -815,4 +823,16 @@ export interface MFCentralStatus {
   // currently on file — this card can set/reset PAN + security answer, but
   // the actual login session can only be established via the mobile app.
   token_connected: boolean;
+}
+
+export interface ZerodhaStatus {
+  configured: boolean;
+  token_connected: boolean;
+  last_synced_at: string | null;
+  holdings_count: number;
+}
+
+export interface ZerodhaSyncResult extends SyncResult {
+  stocks_count: number;
+  mf_count: number;
 }

@@ -20,11 +20,15 @@ DELETE /connectors/mfcentral      → remove credentials
 from __future__ import annotations
 
 import logging
+import secrets
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from api.core.config import settings
 from api.core.deps import DB, PersonID
 from api.repos import connector_settings as repo
 
@@ -33,6 +37,8 @@ router = APIRouter()
 
 _GROWW_KEYS = ["totp_token", "totp_secret"]
 _MFCENTRAL_KEYS = ["pan", "security_answer"]
+_ZERODHA_KEYS = ["api_key", "api_secret"]
+_ZERODHA_STATE_TTL = 600
 
 
 # ── Shared helpers ──────────────────────────────────────────────────────────
@@ -260,4 +266,135 @@ async def mfcentral_save_token(body: MFCentralTokenRequest, person_id: PersonID,
 @router.delete("/mfcentral")
 async def mfcentral_disconnect(person_id: PersonID, db: DB):
     await repo.delete_connector(db, person_id, "mfcentral")
+    return {"ok": True}
+
+
+# ── Zerodha (Kite Connect) ──────────────────────────────────────────────────
+
+class ZerodhaStatus(BaseModel):
+    configured: bool
+    token_connected: bool = False
+    last_synced_at: str | None = None
+    holdings_count: int = 0
+
+
+class ZerodhaCredentials(BaseModel):
+    api_key: str
+    api_secret: str
+
+
+class ZerodhaSyncResult(BaseModel):
+    created: int
+    updated: int
+    skipped: int
+    stocks_count: int = 0
+    mf_count: int = 0
+    as_of: str
+    total_invested: float
+    total_current: float
+    total_pnl: float
+
+
+@router.get("/zerodha", response_model=ZerodhaStatus)
+async def zerodha_status(person_id: PersonID, db: DB):
+    configured = await repo.is_configured(db, person_id, "zerodha", _ZERODHA_KEYS)
+    if not configured:
+        return ZerodhaStatus(configured=False)
+    token_connected = bool(await repo.get(db, person_id, "zerodha", "access_token"))
+    return ZerodhaStatus(
+        configured=True,
+        token_connected=token_connected,
+        last_synced_at=await _last_synced(db, person_id, "zerodha"),
+        holdings_count=await _holdings_count(db, person_id, ["stock", "etf", "mutual_fund"]),
+    )
+
+
+@router.put("/zerodha", response_model=ZerodhaStatus)
+async def zerodha_save(body: ZerodhaCredentials, person_id: PersonID, db: DB):
+    await repo.set_many(db, person_id, "zerodha", {
+        "api_key": body.api_key.strip(),
+        "api_secret": body.api_secret.strip(),
+    })
+    token_connected = bool(await repo.get(db, person_id, "zerodha", "access_token"))
+    return ZerodhaStatus(
+        configured=True,
+        token_connected=token_connected,
+        last_synced_at=await _last_synced(db, person_id, "zerodha"),
+        holdings_count=await _holdings_count(db, person_id, ["stock", "etf", "mutual_fund"]),
+    )
+
+
+@router.get("/zerodha/login-url")
+async def zerodha_login_url(person_id: PersonID, db: DB):
+    api_key = await repo.get(db, person_id, "zerodha", "api_key")
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Zerodha API key not configured")
+    from api.core.redis import get_redis
+    from sync.zerodha_sync import build_login_url
+
+    state = secrets.token_urlsafe(24)
+    redis = await get_redis()
+    await redis.setex(f"finos:zerodha_state:{state}", _ZERODHA_STATE_TTL, str(person_id))
+    return {"url": build_login_url(api_key, state)}
+
+
+@router.get("/zerodha/callback")
+async def zerodha_callback(
+    db: DB,
+    request_token: str | None = None,
+    status: str | None = None,
+    state: str | None = None,
+):
+    base = settings.public_base_url
+    if status != "success" or not request_token:
+        return RedirectResponse(f"{base}/connections?error=access_denied")
+    if not state:
+        return RedirectResponse(f"{base}/connections?error=expired_state")
+
+    from api.core.redis import get_redis
+    from sync.zerodha_sync import exchange_request_token
+
+    redis = await get_redis()
+    pid_raw = await redis.get(f"finos:zerodha_state:{state}")
+    if not pid_raw:
+        return RedirectResponse(f"{base}/connections?error=expired_state")
+    await redis.delete(f"finos:zerodha_state:{state}")
+
+    person_id = UUID(pid_raw.decode() if isinstance(pid_raw, bytes) else pid_raw)
+    api_key = await repo.get(db, person_id, "zerodha", "api_key")
+    api_secret = await repo.get(db, person_id, "zerodha", "api_secret")
+    if not api_key or not api_secret:
+        return RedirectResponse(f"{base}/connections?error=token_exchange_failed")
+
+    try:
+        data = await exchange_request_token(api_key, api_secret, request_token)
+        await repo.set_many(db, person_id, "zerodha", {
+            "access_token": data["access_token"],
+        })
+    except Exception:
+        logger.exception("zerodha_callback: token exchange failed for person %s", person_id)
+        return RedirectResponse(f"{base}/connections?error=token_exchange_failed")
+
+    return RedirectResponse(f"{base}/connections?connected=zerodha")
+
+
+@router.post("/zerodha/sync", response_model=ZerodhaSyncResult)
+async def zerodha_sync(person_id: PersonID, db: DB):
+    from sync.zerodha_sync import ZerodhaTokenExpiredError, sync_zerodha
+
+    try:
+        result = await sync_zerodha(db, person_id)
+    except ZerodhaTokenExpiredError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("zerodha_sync: failed for person %s", person_id)
+        raise HTTPException(status_code=502, detail=f"Zerodha sync failed: {e}")
+    return ZerodhaSyncResult(**result)
+
+
+@router.delete("/zerodha")
+async def zerodha_disconnect(person_id: PersonID, db: DB):
+    await repo.delete_connector(db, person_id, "zerodha")
     return {"ok": True}

@@ -27,6 +27,11 @@
             android:exported="false"
             android:theme="@style/Theme.FinosKmp" />
 
+        <activity
+            android:name="ai.arunsharma.finance.shared.platform.ZerodhaConnectActivity"
+            android:exported="false"
+            android:theme="@style/Theme.FinosKmp" />
+
         <receiver
             android:name=".sms.SmsReceiver"
             android:exported="true"

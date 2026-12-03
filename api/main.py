@@ -122,11 +122,18 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
     )
     # Groww equity sync — daily after NSE/BSE close (16:05 IST = 10:35 UTC).
-    from api.services.connector_jobs import run_groww_sync_job, run_mfcentral_sync_job
+    from api.services.connector_jobs import run_groww_sync_job, run_mfcentral_sync_job, run_zerodha_sync_job
     scheduler.add_job(
         locked("groww_sync", run_groww_sync_job, ttl=300),
         trigger=CronTrigger(hour=10, minute=35, timezone="UTC"),
         id="groww_sync",
+        replace_existing=True,
+    )
+    # Zerodha equity + Coin MF sync — daily after NSE/BSE close (16:10 IST = 10:40 UTC).
+    scheduler.add_job(
+        locked("zerodha_sync", run_zerodha_sync_job, ttl=300),
+        trigger=CronTrigger(hour=10, minute=40, timezone="UTC"),
+        id="zerodha_sync",
         replace_existing=True,
     )
     # MFCentral full MF position sync — daily at 07:00 IST (01:30 UTC).

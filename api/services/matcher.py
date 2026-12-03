@@ -33,9 +33,9 @@ from api.repos.transactions import compute_source_row_hash
 logger = logging.getLogger(__name__)
 
 # Source authority ranking — higher wins on field conflicts.
-# email alerts (like SMS) yield to the authoritative statement so the statement's
-# richer description_raw / txn_ref replaces the alert's short notification text.
-_AUTHORITY = {"manual": 3, "statement": 2, "email": 1, "sms": 1}
+# email alerts carry richer context & confirmation than raw SMS, while
+# statements are authoritative over both; manual overrides everything.
+_AUTHORITY = {"manual": 4, "statement": 3, "email": 2, "sms": 1}
 
 # Tier-1 date windows by source (days). Cards lag posting more than UPI.
 _WINDOW_DAYS = {"statement": 3, "email": 3, "sms": 3}
@@ -46,6 +46,15 @@ _WINDOW_DAYS = {"statement": 3, "email": 3, "sms": 3}
 # prefix of the other, but only above this length so short numeric RRNs can't
 # collide by accident.
 _MIN_PREFIX_LEN = 10
+
+
+def _normalize_ref(ref: str | None) -> str | None:
+    """Uppercase alphanumeric normalization so refs match across sources."""
+    if not ref:
+        return None
+    import re
+    norm = re.sub(r"[^A-Z0-9]", "", ref.upper())
+    return norm or None
 
 
 def _ref_match(a: str, b: str) -> bool:
@@ -101,11 +110,12 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     Caller commits.
     """
     window = _WINDOW_DAYS.get(c.source, 3)
+    c_ref = _normalize_ref(c.txn_ref)
 
     # ── Tier 0: reference match (deterministic) ───────────────────────────────
     match: Transaction | None = None
-    if c.txn_ref:
-        ref = c.txn_ref
+    if c_ref:
+        ref = c_ref
         ref_cond = [Transaction.txn_ref == ref]
         if len(ref) >= _MIN_PREFIX_LEN:
             # candidate ref is a prefix of the stored one (truncated alert email),
@@ -190,8 +200,8 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             t for t in res.scalars()
             # (b) one side must be SMS or email (the provisional being confirmed)
             if {c.source, t.source} & {"sms", "email"}
-            # (c) refs present on both sides and different → different events
-            and not (c.txn_ref and t.txn_ref and c.txn_ref != t.txn_ref)
+            # (c) refs present on both sides and not matching → different events
+            and not (c_ref and t.txn_ref and not _ref_match(c_ref, _normalize_ref(t.txn_ref) or t.txn_ref))
         ]
         # Exactly one candidate → confident same-event. Multiple → check the exact
         # calendar date before giving up: a recurring same-amount merchant (e.g. a
@@ -217,22 +227,32 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
         incoming_rank = _authority(c.source)
         existing_rank = _authority(match.source)
 
+        # Fill missing gaps from either source regardless of authority rank
+        if match.txn_time is None and c.txn_time is not None:
+            match.txn_time = c.txn_time
+        if c_ref and (
+            not match.txn_ref
+            or (_ref_match(c_ref, match.txn_ref) and len(c_ref) > len(match.txn_ref))
+        ):
+            match.txn_ref = c_ref
+        if c.merchant_clean and (
+            not match.merchant_clean
+            or ("@" in match.merchant_clean and "@" not in c.merchant_clean)
+        ):
+            match.merchant_clean = c.merchant_clean
+        if match.txn_type == TxnType.standard and c.txn_type != TxnType.standard:
+            match.txn_type = c.txn_type
+
         if incoming_rank > existing_rank:
-            # Incoming is more authoritative (e.g. statement upgrading an SMS row).
-            # Statement amount/date/balance/ref win; preserve user_category (sacred).
+            # Incoming is more authoritative (e.g. statement upgrading an SMS/email row,
+            # or email upgrading a provisional SMS row).
+            # Authoritative amount/date/description win; preserve user_category (sacred).
             match.amount          = c.amount
             match.txn_date        = c.txn_date
             match.description_raw = c.description_raw
             match.source          = c.source
             match.is_pending      = False
             match.confidence      = "manual" if match.user_category else _confidence_for(c.source)
-            if c.txn_ref and not match.txn_ref:
-                match.txn_ref = c.txn_ref
-            if c.merchant_clean and not match.merchant_clean:
-                match.merchant_clean = c.merchant_clean
-            # keep the more specific txn_type if the existing one was the default
-            if match.txn_type == TxnType.standard and c.txn_type != TxnType.standard:
-                match.txn_type = c.txn_type
             match.observation_count += 1
             # Refresh idempotency key to the now-authoritative content so a
             # re-upload of the same statement is a no-op.
@@ -241,19 +261,9 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             )
             return match.id, "merged"
         else:
-            # Incoming is same-or-less authoritative (e.g. SMS after the statement).
-            # Content fields (amount/date/description) stay put — only fill in
-            # fields the existing row is genuinely missing (never overwrite a
-            # real value), since a less-authoritative source can still carry
-            # data the winning one lacks (e.g. a statement has no time-of-day;
-            # an SMS/email does). Helps recurring detection and future Tier-0
-            # ref matches even on rows that never got "merged".
-            if match.txn_time is None and c.txn_time is not None:
-                match.txn_time = c.txn_time
-            if not match.merchant_clean and c.merchant_clean:
-                match.merchant_clean = c.merchant_clean
-            if not match.txn_ref and c.txn_ref:
-                match.txn_ref = c.txn_ref
+            # Incoming is same-or-less authoritative (e.g. SMS after statement).
+            # Content fields (amount/date/description) stay put; missing gaps above
+            # were still filled in.
             match.observation_count += 1
             return match.id, "duplicate"
 
@@ -276,7 +286,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             merchant_clean=c.merchant_clean,
             source_row_hash=source_row_hash,
             source=c.source,
-            txn_ref=c.txn_ref,
+            txn_ref=c_ref,
             is_pending=(c.source == "sms"),
             confidence=_confidence_for(c.source),
             observation_count=1,

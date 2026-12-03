@@ -524,7 +524,7 @@ async def unsupported_senders(person_id: PersonID, db: DB) -> list[UnsupportedSe
         d["txn_signal"]       = ann.txn_signal
         rows.append(UnsupportedSender(**d))
     # Parser candidates first, then by most-recent
-    rows.sort(key=lambda x: (not x.parser_candidate, x.last_seen), reverse=True)
+    rows.sort(key=lambda x: (x.parser_candidate, x.last_seen), reverse=True)
     return rows
 
 

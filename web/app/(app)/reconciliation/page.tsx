@@ -7,11 +7,34 @@ import { AlertTriangle, CheckCircle2, Clock, HelpCircle } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
-// FY starts April 1. Default to the most recently completed FY.
+function fmtLocalDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// Default to the most recently completed calendar month so both opening and
+// closing boundary snapshots from monthly statements fall within the 7-day
+// verified window instead of pointing at a future FY end date.
 function defaultRange(): { from: string; to: string } {
   const now = new Date();
-  const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-  return { from: `${year}-04-01`, to: `${year + 1}-03-31` };
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const last = new Date(now.getFullYear(), now.getMonth(), 0);
+  return { from: fmtLocalDate(first), to: fmtLocalDate(last) };
+}
+
+function presetRanges() {
+  const now = new Date();
+  const today = fmtLocalDate(now);
+  const lastMonthFirst = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const lastMonthLast = new Date(now.getFullYear(), now.getMonth(), 0);
+  const thisMonthFirst = new Date(now.getFullYear(), now.getMonth(), 1);
+  const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return [
+    { label: "Last month", from: fmtLocalDate(lastMonthFirst), to: fmtLocalDate(lastMonthLast) },
+    { label: "This month", from: fmtLocalDate(thisMonthFirst), to: today },
+    { label: `FY ${fyStartYear}–${String(fyStartYear + 1).slice(2)} (to date)`, from: `${fyStartYear}-04-01`, to: today },
+    { label: `FY ${fyStartYear - 1}–${String(fyStartYear).slice(2)}`, from: `${fyStartYear - 1}-04-01`, to: `${fyStartYear}-03-31` },
+  ];
 }
 
 function formatDate(s: string) {
@@ -213,6 +236,26 @@ export default async function ReconciliationPage({
         </form>
       </div>
 
+      {/* Quick period presets */}
+      <div className="flex flex-wrap gap-2">
+        {presetRanges().map(p => {
+          const active = p.from === from && p.to === to;
+          return (
+            <Link
+              key={p.label}
+              href={`/reconciliation?from=${p.from}&to=${p.to}`}
+              className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                active
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-background hover:bg-muted border-input"
+              }`}
+            >
+              {p.label}
+            </Link>
+          );
+        })}
+      </div>
+
       {!summary ? (
         <p className="text-muted-foreground text-sm">Could not reach the API.</p>
       ) : (
@@ -377,7 +420,7 @@ export default async function ReconciliationPage({
                         </td>
                         <td className="px-4 py-2">
                           <Link
-                            href={`/transactions?search=${encodeURIComponent(t.description_raw.slice(0, 30))}`}
+                            href={`/transactions?txn_id=${t.id}`}
                             className="text-[10px] text-primary underline whitespace-nowrap"
                           >
                             Review →

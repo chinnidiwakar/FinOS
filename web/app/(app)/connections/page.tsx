@@ -4,7 +4,7 @@ import { getServerApi } from "@/lib/api/server";
 import type { ConnectionsResponse } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConnectionCard } from "./connection-card";
-import { GrowwConnectorCard, MFCentralConnectorCard } from "./credential-connector-card";
+import { GrowwConnectorCard, MFCentralConnectorCard, ZerodhaConnectorCard } from "./credential-connector-card";
 
 export const dynamic = "force-dynamic";
 
@@ -37,11 +37,13 @@ export default async function ConnectionsPage({
   const hasGoogle = data.providers.some((p) => p.key === "google" && p.connections.some((c) => c.status === "active"));
 
   // Fetch credential connector statuses (non-fatal if API offline)
-  const [growwStatus, mfcentralStatus] = await Promise.all([
+  const [growwStatus, mfcentralStatus, zerodhaStatus] = await Promise.all([
     serverApi.connectors.growwStatus()
       .catch(() => ({ configured: false, last_synced_at: null, holdings_count: 0 })),
     serverApi.connectors.mfcentralStatus()
       .catch(() => ({ configured: false, pan_masked: null, last_synced_at: null, holdings_count: 0, token_connected: false })),
+    serverApi.connectors.zerodhaStatus()
+      .catch(() => ({ configured: false, token_connected: false, last_synced_at: null, holdings_count: 0 })),
   ]);
 
   return (
@@ -74,6 +76,7 @@ export default async function ConnectionsPage({
       ))}
 
       {/* Credential-based connectors */}
+      <ZerodhaConnectorCard initial={zerodhaStatus} />
       <GrowwConnectorCard initial={growwStatus} />
       <MFCentralConnectorCard initial={mfcentralStatus} />
 

@@ -8,6 +8,7 @@ import ai.arunsharma.finance.shared.api.repos.ConnectionsRepo
 import ai.arunsharma.finance.shared.api.repos.DashboardRepo
 import ai.arunsharma.finance.shared.api.repos.HoldingsRepo
 import ai.arunsharma.finance.shared.api.repos.MFCentralRepo
+import ai.arunsharma.finance.shared.api.repos.ZerodhaRepo
 import ai.arunsharma.finance.shared.api.repos.SettingsRepo
 import ai.arunsharma.finance.shared.api.repos.InvestmentsRepo
 import ai.arunsharma.finance.shared.api.repos.RecurringRepo
@@ -46,6 +47,7 @@ val appModule = module {
     single { SettingsRepo(get()) }
     single { HoldingsRepo(get()) }
     single { MFCentralRepo(get()) }
+    single { ZerodhaRepo(get()) }
 
     viewModel { AuthViewModel(get(), get(), get()) }
     viewModel { DashboardViewModel(get(), get(), get()) }
@@ -55,7 +57,7 @@ val appModule = module {
     viewModel { NetWorthViewModel(get()) }
     viewModel { InvestmentsViewModel(get()) }
     viewModel { RecurringViewModel(get()) }
-    viewModel { ConnectionsViewModel(get(), get()) }
+    viewModel { ConnectionsViewModel(get(), get(), get()) }
     viewModel { SettingsViewModel(get(), get()) }
     viewModel { SmsActivityViewModel(get()) }
 }

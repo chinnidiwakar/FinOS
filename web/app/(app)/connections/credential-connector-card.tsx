@@ -6,7 +6,7 @@ import { CheckCircle2, RefreshCw, Trash2, ChevronDown, ChevronUp, XCircle, Clock
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ConnectorCardHeader } from "@/components/connection-status-badge";
-import { api, type GrowwStatus, type MFCentralStatus } from "@/lib/api";
+import { api, type GrowwStatus, type MFCentralStatus, type ZerodhaStatus } from "@/lib/api";
 
 // ── Groww ─────────────────────────────────────────────────────────────────────
 
@@ -354,6 +354,193 @@ export function MFCentralConnectorCard({ initial }: MFCentralCardProps) {
               <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
               {busy === "save" ? "Saving…" : "Save"}
             </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Zerodha (Kite Connect) ────────────────────────────────────────────────────
+
+interface ZerodhaCardProps {
+  initial: ZerodhaStatus;
+}
+
+export function ZerodhaConnectorCard({ initial }: ZerodhaCardProps) {
+  const router = useRouter();
+  const [status, setStatus] = useState(initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+
+  async function save() {
+    if (!apiKey.trim() || !apiSecret.trim()) return;
+    setBusy("save"); setErr(null); setMsg(null);
+    try {
+      const s = await api.connectors.zerodhaSave({ api_key: apiKey.trim(), api_secret: apiSecret.trim() });
+      setStatus(s);
+      setShowForm(false);
+      setApiKey(""); setApiSecret("");
+      setMsg("API credentials saved. Click Connect with Kite to log in.");
+    } catch {
+      setErr("Failed to save Zerodha API credentials.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function connectKite() {
+    setBusy("connect"); setErr(null); setMsg(null);
+    try {
+      const { url } = await api.connectors.zerodhaLoginUrl();
+      window.location.href = url;
+    } catch {
+      setErr("Could not start Kite login. Check your API key.");
+      setBusy(null);
+    }
+  }
+
+  async function syncNow() {
+    setBusy("sync"); setErr(null); setMsg(null);
+    try {
+      const r = await api.connectors.zerodhaSync();
+      setMsg(`Synced ${r.stocks_count} stocks/ETFs and ${r.mf_count} mutual funds as of ${r.as_of}.`);
+      router.refresh();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      if (message.includes("401") || message.toLowerCase().includes("expired")) {
+        setStatus(s => ({ ...s, token_connected: false }));
+        setErr("Daily Kite session expired — click Reconnect with Kite to sync latest prices.");
+      } else {
+        setErr("Sync failed. Please reconnect with Kite and try again.");
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function disconnect() {
+    if (!confirm("Remove Zerodha API credentials?")) return;
+    setBusy("del"); setErr(null); setMsg(null);
+    try {
+      await api.connectors.zerodhaDisconnect();
+      setStatus({ configured: false, token_connected: false, last_synced_at: null, holdings_count: 0 });
+    } catch {
+      setErr("Failed to disconnect.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const badgeStatus = !status.configured
+    ? "not-connected"
+    : status.token_connected
+      ? "connected"
+      : "needs-reconnect";
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle>
+          <ConnectorCardHeader
+            icon={<span>🪁</span>}
+            title="Zerodha (Kite)"
+            status={badgeStatus}
+          />
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Syncs your Zerodha equity/ETF holdings and Coin mutual funds using your Kite Connect API app.
+        </p>
+
+        {status.configured && !status.token_connected && (
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-300">
+            <Clock className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+            <span>Kite Connect sessions expire daily at 06:00 IST. Reconnect to sync your latest stock &amp; mutual fund values.</span>
+          </div>
+        )}
+
+        {err && (
+          <div className="flex items-start gap-1.5 text-xs text-destructive bg-destructive/10 rounded px-2 py-1.5">
+            <XCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+            {err}
+          </div>
+        )}
+        {msg && (
+          <div className="flex items-center gap-1.5 text-xs text-green-700 bg-green-50 dark:bg-green-950/30 rounded px-2 py-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            {msg}
+          </div>
+        )}
+
+        {status.configured ? (
+          <div className="space-y-3">
+            <div className="text-xs text-muted-foreground space-y-0.5">
+              <div>Holdings tracked: <span className="font-medium text-foreground">{status.holdings_count}</span></div>
+              {status.last_synced_at && (
+                <div>Last synced: <span className="font-medium text-foreground">{status.last_synced_at}</span></div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant={status.token_connected ? "outline" : "default"} onClick={connectKite} disabled={busy !== null}>
+                {busy === "connect" ? "Redirecting…" : status.token_connected ? "Reconnect with Kite" : "Connect with Kite"}
+              </Button>
+              {status.token_connected && (
+                <Button size="sm" variant="outline" onClick={syncNow} disabled={busy !== null}>
+                  <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${busy === "sync" ? "animate-spin" : ""}`} />
+                  {busy === "sync" ? "Syncing…" : "Sync now"}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setShowForm(f => !f)} disabled={busy !== null}>
+                Update API key
+              </Button>
+              <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={disconnect} disabled={busy !== null}>
+                <Trash2 className="h-3.5 w-3.5 mr-1" /> Disconnect
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Button size="sm" onClick={() => setShowForm(f => !f)}>
+            {showForm ? "Cancel" : "Configure Zerodha"}
+          </Button>
+        )}
+
+        {showForm && (
+          <div className="border rounded-md p-3 space-y-2.5 bg-muted/30">
+            <p className="text-xs text-muted-foreground">
+              Enter the API Key and API Secret from your Kite Connect app (<span className="font-mono">developers.kite.trade</span>).
+            </p>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium">API Key</label>
+              <input
+                type="text"
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                placeholder="Paste Kite API key"
+                className="w-full rounded border bg-background px-2.5 py-1.5 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium">API Secret</label>
+              <input
+                type="password"
+                value={apiSecret}
+                onChange={e => setApiSecret(e.target.value)}
+                placeholder="Paste Kite API secret"
+                className="w-full rounded border bg-background px-2.5 py-1.5 text-xs font-mono"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={save} disabled={busy === "save" || !apiKey.trim() || !apiSecret.trim()}>
+                {busy === "save" ? "Saving…" : "Save"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowForm(false)}>Cancel</Button>
+            </div>
           </div>
         )}
       </CardContent>

@@ -24,7 +24,7 @@ from api.services.categorization import apply_rules
 from api.services.matcher import Candidate, match_or_insert
 from api.services.parser_registry import find_parser
 from parsers.base import BaseParser
-from parsers.reference import extract_reference_value
+from parsers.reference import _norm as normalize_ref, extract_reference_value
 from parsers.sms_parser import _classify
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,9 @@ async def _run_ingest(
 
     inserted = skipped = 0
     for t in parsed_txns:
-        txn_ref = t.reference or extract_reference_value(t.description_raw)
+        txn_ref = (
+            normalize_ref(t.reference) if t.reference else None
+        ) or extract_reference_value(t.description_raw)
         raw_type = t.extra.get("txn_type") if t.extra else None
         txn_type = (
             raw_type if raw_type and raw_type != TxnType.standard

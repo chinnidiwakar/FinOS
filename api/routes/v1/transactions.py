@@ -26,6 +26,7 @@ _HIDE_CC_PAYMENT_ACK = and_(Transaction.txn_type == TxnType.cc_payment, Transact
 async def get_transactions(
     db: DB,
     person_id: PersonID,
+    txn_id: UUID | None = Query(default=None),
     account_id: UUID | None = Query(default=None),
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),
@@ -43,6 +44,8 @@ async def get_transactions(
         .where(Transaction.person_id == person_id)
         .where(~_HIDE_CC_PAYMENT_ACK)
     )
+    if txn_id:
+        base = base.where(Transaction.id == txn_id)
     if account_id:
         base = base.where(Transaction.account_id == account_id)
     if from_date:
@@ -80,6 +83,7 @@ async def get_transactions(
 async def export_csv(
     db: DB,
     person_id: PersonID,
+    txn_id: UUID | None = Query(default=None),
     account_id: UUID | None = Query(default=None),
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),
@@ -96,6 +100,8 @@ async def export_csv(
         .where(Transaction.person_id == person_id)
         .where(~_HIDE_CC_PAYMENT_ACK)
     )
+    if txn_id:
+        base = base.where(Transaction.id == txn_id)
     if account_id:
         q = q.where(Transaction.account_id == account_id)
     if from_date:

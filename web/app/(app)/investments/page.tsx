@@ -124,9 +124,13 @@ export default async function InvestmentsPage({
   const activeTab = params.tab ?? "all";
 
   let portfolio: Awaited<ReturnType<typeof api.investments.portfolio>> | null = null;
+  let zerodhaStatus: Awaited<ReturnType<typeof api.connectors.zerodhaStatus>> | null = null;
   const api = await getServerApi();
   try {
-    portfolio = await api.investments.portfolio();
+    [portfolio, zerodhaStatus] = await Promise.all([
+      api.investments.portfolio(),
+      api.connectors.zerodhaStatus().catch(() => null),
+    ]);
   } catch {
     // API offline
   }
@@ -169,6 +173,17 @@ export default async function InvestmentsPage({
           <span>Ask Claude to <em>&quot;sync investments&quot;</em></span>
         </div>
       </div>
+
+      {zerodhaStatus?.configured && !zerodhaStatus.token_connected && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-300">
+          <span>
+            <strong>Zerodha session expired</strong> — reconnect Kite to sync your latest stock &amp; mutual fund values.
+          </span>
+          <Link href="/connections" className="font-medium underline underline-offset-2 whitespace-nowrap">
+            Reconnect Zerodha →
+          </Link>
+        </div>
+      )}
 
       {holdings.length === 0 ? (
         <Card>

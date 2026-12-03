@@ -106,3 +106,31 @@ async def run_mfcentral_sync_job() -> None:
             logger.exception("mfcentral_sync_job: failed for person %s", pid)
 
 
+async def run_zerodha_sync_job() -> None:
+    """Sync Zerodha stocks/ETFs and Coin MFs for persons with an active Kite access_token."""
+    from sync.zerodha_sync import ZerodhaTokenExpiredError, sync_zerodha
+
+    async with AsyncSessionLocal() as session:
+        person_ids = await _person_ids_with_connector(
+            session, "zerodha", ["api_key", "api_secret", "access_token"]
+        )
+
+    if not person_ids:
+        return
+
+    logger.info("zerodha_sync_job: syncing %d person(s)", len(person_ids))
+    for pid in person_ids:
+        try:
+            async with AsyncSessionLocal() as session:
+                result = await sync_zerodha(session, pid)
+                logger.info(
+                    "zerodha_sync_job: person=%s stocks=%d mf=%d created=%d updated=%d",
+                    pid, result["stocks_count"], result["mf_count"],
+                    result["created"], result["updated"],
+                )
+        except ZerodhaTokenExpiredError:
+            logger.info("zerodha_sync_job: access_token expired for person %s (cleared; user reconnect required)", pid)
+        except Exception:
+            logger.exception("zerodha_sync_job: failed for person %s", pid)
+
+

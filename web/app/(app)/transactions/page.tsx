@@ -53,10 +53,11 @@ function buildHref(base: Record<string, string | undefined>, overrides: Record<s
 export default async function TransactionsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string; search?: string; account_id?: string; period?: string; needs_review?: string }>;
+  searchParams: Promise<{ page?: string; txn_id?: string; search?: string; account_id?: string; period?: string; needs_review?: string }>;
 }) {
   const params       = await searchParams;
   const page         = Number(params.page ?? 1);
+  const txn_id       = params.txn_id;
   const search       = params.search;
   const account_id   = params.account_id;
   const period       = params.period;
@@ -73,7 +74,7 @@ export default async function TransactionsPage({
   const api = await getServerApi();
   try {
     [data, holdings, usedCategories] = await Promise.all([
-      api.transactions.list({ page, search, account_id, from_date, to_date, page_size: 50, needs_review: needs_review || undefined }),
+      api.transactions.list({ page, txn_id, search, account_id, from_date, to_date, page_size: 50, needs_review: needs_review || undefined }),
       api.holdings.list(true),
       api.categories.usedList(),
     ]);

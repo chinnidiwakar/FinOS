@@ -27,7 +27,7 @@ from parsers.email_parser import _bank_from_sender, parse_email
 # Minimum failure count before we surface a sender as a parser candidate.
 _MIN_COUNT = 3
 
-_AMT_PAT   = re.compile(r"\b(?:INR|Rs\.?|USD)\s*[\d,]+(?:\.\d+)?", re.I)
+_AMT_PAT   = re.compile(r"(?:\b(?:INR|Rs\.?|USD)|₹)\s*[\d,]+(?:\.\d+)?", re.I)
 _DIR_PAT   = re.compile(r"\b(debited|credited|spent|payment|debit|credit)\b", re.I)
 _ACCT_PAT  = re.compile(r"\bXX\d{4}\b|ending\s+\d{4}|A/c\s+no\.\s+XX\d{4}", re.I)
 
