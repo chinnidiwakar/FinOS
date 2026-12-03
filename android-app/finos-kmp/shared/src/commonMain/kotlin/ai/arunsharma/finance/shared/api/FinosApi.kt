@@ -33,9 +33,9 @@ class FinosApi(tokenStore: TokenStore, sessionEventBus: SessionEventBus) {
         expectSuccess = true
 
         install(HttpTimeout) {
-            requestTimeoutMillis = 30_000
-            connectTimeoutMillis = 15_000
-            socketTimeoutMillis  = 30_000
+            requestTimeoutMillis = 15_000
+            connectTimeoutMillis = 10_000
+            socketTimeoutMillis  = 15_000
         }
         install(ContentNegotiation) {
             json(Json { ignoreUnknownKeys = true })

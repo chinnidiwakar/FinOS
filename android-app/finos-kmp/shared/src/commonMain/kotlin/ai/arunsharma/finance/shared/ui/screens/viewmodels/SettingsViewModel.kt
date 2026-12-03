@@ -23,6 +23,9 @@ class SettingsViewModel(private val repo: SettingsRepo, private val tokenStore: 
     private val _state = MutableStateFlow<UiState<SettingsData>>(UiState.Loading)
     val state: StateFlow<UiState<SettingsData>> = _state.asStateFlow()
 
+    private val _serverUrl = MutableStateFlow(tokenStore.loadServerUrl())
+    val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
+
     init { load() }
 
     fun load() {
@@ -40,7 +43,11 @@ class SettingsViewModel(private val repo: SettingsRepo, private val tokenStore: 
 
     fun updateServerUrl(url: String) {
         tokenStore.saveServerUrl(url)
-        val current = (_state.value as? UiState.Success)?.data ?: return
-        _state.value = UiState.Success(current.copy(serverUrl = tokenStore.loadServerUrl()))
+        val normalized = tokenStore.loadServerUrl()
+        _serverUrl.value = normalized
+        val current = (_state.value as? UiState.Success)?.data
+        if (current != null) {
+            _state.value = UiState.Success(current.copy(serverUrl = normalized))
+        }
     }
 }

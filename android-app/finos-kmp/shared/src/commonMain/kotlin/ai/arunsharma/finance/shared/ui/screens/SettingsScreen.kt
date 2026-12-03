@@ -3,9 +3,7 @@ package ai.arunsharma.finance.shared.ui.screens
 import ai.arunsharma.finance.shared.common.UiState
 import ai.arunsharma.finance.shared.platform.scanSmsInbox
 import ai.arunsharma.finance.shared.platform.smsPermissionGranted
-import ai.arunsharma.finance.shared.ui.components.ErrorContent
 import ai.arunsharma.finance.shared.ui.components.FinCard
-import ai.arunsharma.finance.shared.ui.components.LoadingContent
 import ai.arunsharma.finance.shared.ui.screens.viewmodels.SettingsData
 import ai.arunsharma.finance.shared.ui.screens.viewmodels.SettingsViewModel
 import ai.arunsharma.finance.shared.ui.theme.NocturneColors
@@ -49,25 +47,48 @@ fun SettingsScreen(
     vm: SettingsViewModel = koinViewModel(),
 ) {
     val state by vm.state.collectAsState()
-    when (val s = state) {
-        is UiState.Loading -> LoadingContent()
-        is UiState.Error   -> ErrorContent(s.message, { vm.load() })
-        is UiState.Success -> SettingsContent(s.data, onSaveServerUrl = vm::updateServerUrl, onLogout = onLogout)
-    }
-}
+    val serverUrl by vm.serverUrl.collectAsState()
 
-@Composable
-private fun SettingsContent(data: SettingsData, onSaveServerUrl: (String) -> Unit, onLogout: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = Spacing.md, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { AccountCard(data) }
-        item { ServerUrlCard(data.serverUrl, onSaveServerUrl) }
-        if (data.smsToken.isNotEmpty()) {
-            item { SmsTokenCard(data.smsToken) }
-            item { SmsDiscoveryCard() }
+        when (val s = state) {
+            is UiState.Loading -> {
+                item {
+                    FinCard {
+                        Text("Loading account details…", style = MaterialTheme.typography.bodySmall, color = NocturneColors.TextMuted)
+                    }
+                }
+            }
+            is UiState.Error -> {
+                item {
+                    FinCard {
+                        Text(s.message, style = MaterialTheme.typography.bodySmall, color = NocturneColors.Negative)
+                        Spacer(Modifier.height(Spacing.sm))
+                        Button(onClick = { vm.load() }) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+            is UiState.Success -> {
+                item { AccountCard(s.data) }
+                if (s.data.smsToken.isNotEmpty()) {
+                    item { SmsTokenCard(s.data.smsToken) }
+                    item { SmsDiscoveryCard() }
+                }
+            }
+        }
+        item {
+            ServerUrlCard(
+                currentUrl = serverUrl,
+                onSave = { url ->
+                    vm.updateServerUrl(url)
+                    vm.load()
+                },
+            )
         }
         item { LogoutCard(onLogout) }
     }

@@ -17,8 +17,10 @@ fun Throwable.toUserMessage(): String = when {
         "Something went wrong (${response.status.value}). Please try again."
     this is ServerResponseException ->
         "Something went wrong on our end. Please try again shortly."
-    this is IOException ->
-        "Couldn't connect to server. Check your Server URL and internet connection."
+    this is IOException -> {
+        val detail = message?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+        "Couldn't connect to server$detail. Check your Server URL and internet connection."
+    }
     else -> "Something went wrong. Please try again."
 }
 
