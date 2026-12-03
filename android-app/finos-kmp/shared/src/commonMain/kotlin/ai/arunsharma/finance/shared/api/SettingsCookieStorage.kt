@@ -16,7 +16,11 @@ class SettingsCookieStorage(private val tokenStore: TokenStore) : CookiesStorage
 
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) {
         if (cookie.name == SESSION_COOKIE) {
-            tokenStore.save(cookie.value)
+            if (cookie.value.isBlank() || cookie.maxAge == 0) {
+                tokenStore.clear()
+            } else {
+                tokenStore.save(cookie.value)
+            }
         }
     }
 

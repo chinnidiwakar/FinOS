@@ -160,7 +160,7 @@ constants (`AUTHORIZATION_PATH`/`TOKEN_PATH`/`REGISTRATION_PATH`/
 `AuthSettings.issuer_url`, which is the bare public origin here, not
 `/mcp`-scoped. Found live: the first deploy only proxied `/mcp` +
 `.well-known/*`, so the metadata correctly advertised
-`https://finos.arunsharma.me/authorize` etc. but nothing actually served
+`https://finos.example.com/authorize` etc. but nothing actually served
 those paths — a real client's registration/token requests would have
 404'd (or hit the login redirect). Don't add a top-level FinOS app route
 named `authorize`/`token`/`register`/`revoke` — these four names are

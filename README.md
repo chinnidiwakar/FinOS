@@ -4,10 +4,6 @@ A self-hosted personal finance system built for how money actually moves in
 India: bank SMS alerts, statement emails, and PDF/CSV/XLSX statements all feed
 one reconciled ledger, alongside investments across every major asset class.
 
-**Live demo:** [finos.arunsharma.me](https://finos.arunsharma.me) — log in
-with the demo credentials shown on the landing page. The demo account is
-reseeded nightly with realistic, entirely fictional data.
-
 **Source of truth:** PostgreSQL. **Clients:** Next.js web app, a Kotlin
 Multiplatform mobile app (Android live, iOS in progress), and a read-only MCP
 server for AI-agent access.
@@ -222,15 +218,17 @@ password for your profile (or log in with the demo account from step 2g).
 - **Investments**: Settings → Connections → connect Groww / MFCentral / IndMoney.
 
 ### 4. Mobile app — Android (local build)
-The KMP app's API base URL is hardcoded (not an env var) — for local dev,
-point it at your own backend instead of the public demo before building:
+The KMP app lets you configure the backend **Server URL** directly from the
+login screen (tap **Server: … · Change**) or later in **Settings**. By default
+it points at `http://10.0.2.2:8000` (Android emulator → `make dev-api` on your
+host). You can change it at runtime to:
 
-- `android-app/finos-kmp/shared/src/commonMain/kotlin/ai/arunsharma/finance/shared/api/FinosApi.kt` — `BASE_URL`
-- `android-app/finos-kmp/androidApp/src/main/kotlin/ai/arunsharma/finance/sms/SmsForwardWorker.kt` — `BASE_URL`
-
-Both default to `https://finos.arunsharma.me`. Point them at:
 - `http://10.0.2.2:8000` — Android emulator talking to `make dev-api` on your host
 - `http://<your-lan-ip>:8000` — a physical device on the same network
+- `https://your-domain.example` — your self-hosted production instance
+
+To change the compile-time default instead, edit `DEFAULT_SERVER_URL` in
+`android-app/finos-kmp/shared/src/commonMain/kotlin/ai/arunsharma/finance/shared/auth/TokenStore.kt`.
 
 Build & run:
 ```bash

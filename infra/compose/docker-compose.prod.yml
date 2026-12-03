@@ -3,7 +3,7 @@
 # Or via Makefile: make prod-up
 #
 # NOTE: This VPS already has system nginx + certbot managing TLS.
-# System nginx proxies to web on port 3002 (see infra/nginx/finos.arunsharma.me.conf).
+# System nginx proxies to web on port 3002 (see infra/nginx/default.conf.template).
 
 services:
 

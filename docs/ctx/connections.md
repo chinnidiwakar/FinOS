@@ -74,7 +74,7 @@ accessors. Adding a provider = new entry + a capability handler.
 The legacy `GMAIL_*` creds are a **Desktop** OAuth client. The web Connect flow
 needs a **Web application** client. Register authorized redirect URIs:
 
-- `https://finos.arunsharma.me/api/v1/connections/google/callback`
+- `https://finos.example.com/api/v1/connections/google/callback`
 - `http://localhost:3000/api/v1/connections/google/callback`
 
 Put its id/secret in `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`
@@ -109,7 +109,7 @@ google connection for the oldest person, so ingestion has zero gap. Idempotent.
 ENCRYPTION_KEY=           # Fernet key — REQUIRED to store/read tokens
 GOOGLE_OAUTH_CLIENT_ID=   # Web OAuth client (defaults to GMAIL_CLIENT_ID)
 GOOGLE_OAUTH_CLIENT_SECRET=
-PUBLIC_BASE_URL=http://localhost:3000   # prod: https://finos.arunsharma.me
+PUBLIC_BASE_URL=http://localhost:3000   # prod: https://finos.example.com
 ```
 
 ## Adding a new provider (sketch)

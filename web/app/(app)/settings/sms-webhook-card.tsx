@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 
 interface Props {
   initialToken: string;
-  endpoint: string; // e.g. "https://finos.arunsharma.me/api/v1/ingest/sms"
+  endpoint: string; // e.g. "https://finos.example.com/api/v1/ingest/sms"
 }
 
 export function SmsWebhookCard({ initialToken, endpoint }: Props) {

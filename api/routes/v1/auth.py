@@ -52,7 +52,12 @@ def _verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    is_https = (
+        settings.public_base_url.startswith("https://")
+        or request.headers.get("x-forwarded-proto") == "https"
+        or request.url.scheme == "https"
+    )
     response.set_cookie(
         COOKIE_NAME,
         token,
@@ -62,7 +67,7 @@ def _set_session_cookie(response: Response, token: str) -> None:
         # from an OAuth provider (e.g. Google → /connections). Lax still blocks
         # cross-site POST/subresource sends, so CSRF protection is intact.
         samesite="lax",
-        secure=not settings.debug,
+        secure=is_https,
     )
 
 
@@ -147,7 +152,7 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
 
     redis = await get_redis()
     token = await create_session(redis, person.id)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return PersonInfo(id=str(person.id), name=person.name, email=person.email, role=person.role, is_active=person.is_active)
 
 
@@ -170,7 +175,7 @@ async def login(body: LoginRequest, response: Response, request: Request, db: DB
 
     redis = await get_redis()
     token = await create_session(redis, person.id)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return PersonInfo(id=str(person.id), name=person.name, email=person.email, role=person.role, is_active=person.is_active)
 
 

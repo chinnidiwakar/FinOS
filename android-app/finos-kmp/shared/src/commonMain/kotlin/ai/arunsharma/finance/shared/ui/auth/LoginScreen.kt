@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,9 +53,12 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
     val loginState by viewModel.loginState.collectAsState()
+    val savedServerUrl by viewModel.serverUrl.collectAsState()
     val isLoading = loginState is UiState.Loading
     val errorMessage = (loginState as? UiState.Error)?.message
 
+    var serverUrl by remember(savedServerUrl) { mutableStateOf(savedServerUrl) }
+    var showServerField by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -111,6 +115,20 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
                 unfocusedTextColor   = NocturneColors.Text,
             )
 
+            if (showServerField) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text("Server URL") },
+                    placeholder = { Text("https://finos.example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    colors = fieldColors,
+                    enabled = !isLoading,
+                )
+            }
+
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -158,7 +176,7 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
             }
 
             Button(
-                onClick = { viewModel.login(email, password) },
+                onClick = { viewModel.login(email, password, serverUrl) },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 enabled = !isLoading,
                 colors = ButtonDefaults.buttonColors(
@@ -178,13 +196,27 @@ fun LoginScreen(viewModel: AuthViewModel = koinViewModel()) {
             }
 
             OutlinedButton(
-                onClick = { viewModel.loginDemo() },
+                onClick = {
+                    viewModel.setServerUrl(serverUrl)
+                    viewModel.loginDemo()
+                },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 enabled = !isLoading,
                 border = BorderStroke(1.dp, NocturneColors.Neutral800),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = NocturneColors.Text),
             ) {
                 Text("Log in as demo", style = MaterialTheme.typography.titleSmall)
+            }
+
+            TextButton(
+                onClick = { showServerField = !showServerField },
+                enabled = !isLoading,
+            ) {
+                Text(
+                    text = if (showServerField) "Hide server URL" else "Server: ${serverUrl.removePrefix("https://").removePrefix("http://")} · Change",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NocturneColors.TextMuted,
+                )
             }
         }
     }

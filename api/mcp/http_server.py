@@ -10,7 +10,7 @@ It reuses api.repos.persons/api.repos.mcp_oauth/api.core.database directly
 api/mcp/requirements-server.txt) and api/mcp/tools.py's tool implementations
 verbatim, shared with the Phase 0 stdio server.
 
-Reachable publicly at https://finos.arunsharma.me/mcp via web/next.config.ts's
+Reachable publicly at https://finos.example.com/mcp via web/next.config.ts's
 rewrites() — no nginx changes needed, see docs/plans/mcp-server.md.
 
 Env: DATABASE_URL, REDIS_URL, PUBLIC_BASE_URL (via api.core.config.settings,

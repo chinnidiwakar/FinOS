@@ -25,6 +25,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -49,19 +51,20 @@ fun SettingsScreen(
     val state by vm.state.collectAsState()
     when (val s = state) {
         is UiState.Loading -> LoadingContent()
-        is UiState.Error   -> ErrorContent(s.message, {})
-        is UiState.Success -> SettingsContent(s.data, onLogout)
+        is UiState.Error   -> ErrorContent(s.message, { vm.load() })
+        is UiState.Success -> SettingsContent(s.data, onSaveServerUrl = vm::updateServerUrl, onLogout = onLogout)
     }
 }
 
 @Composable
-private fun SettingsContent(data: SettingsData, onLogout: () -> Unit) {
+private fun SettingsContent(data: SettingsData, onSaveServerUrl: (String) -> Unit, onLogout: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = Spacing.md, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { AccountCard(data) }
+        item { ServerUrlCard(data.serverUrl, onSaveServerUrl) }
         if (data.smsToken.isNotEmpty()) {
             item { SmsTokenCard(data.smsToken) }
             item { SmsDiscoveryCard() }
@@ -157,6 +160,42 @@ private fun SmsDiscoveryCard() {
         status?.let {
             Spacer(Modifier.height(Spacing.sm))
             Text(it, style = MaterialTheme.typography.bodySmall, color = NocturneColors.Text)
+        }
+    }
+}
+
+@Composable
+private fun ServerUrlCard(currentUrl: String, onSave: (String) -> Unit) {
+    var draft by remember(currentUrl) { mutableStateOf(currentUrl) }
+    var saved by remember { mutableStateOf(false) }
+
+    FinCard {
+        Text("Server URL", style = MaterialTheme.typography.labelMedium, color = NocturneColors.TextMuted)
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = draft,
+            onValueChange = {
+                draft = it
+                saved = false
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor   = NocturneColors.Accent,
+                unfocusedBorderColor = NocturneColors.Neutral800,
+                focusedTextColor     = NocturneColors.Text,
+                unfocusedTextColor   = NocturneColors.Text,
+                cursorColor          = NocturneColors.Accent,
+            ),
+        )
+        Spacer(Modifier.height(Spacing.sm))
+        Button(
+            onClick = {
+                onSave(draft)
+                saved = true
+            },
+        ) {
+            Text(if (saved) "Saved" else "Save server URL")
         }
     }
 }

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 
 interface Props {
   initialToken: string;
-  apiBaseUrl: string; // e.g. "https://finos.arunsharma.me/api"
+  apiBaseUrl: string; // e.g. "https://finos.example.com/api"
 }
 
 export function McpAccessCard({ initialToken, apiBaseUrl }: Props) {

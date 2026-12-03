@@ -17,7 +17,7 @@ Env vars:
   FINOS_MCP_TOKEN     required — the per-person token from Settings
   FINOS_API_BASE_URL  optional — default http://localhost:8000 (local dev,
                       talks to FastAPI directly). For prod data, set to
-                      https://finos.arunsharma.me/api (routes through the
+                      https://finos.example.com/api (routes through the
                       public Next.js rewrite — FastAPI's port 8000 is
                       Docker-internal only, not reachable directly).
 """

@@ -34,7 +34,7 @@ Full design/rationale: `docs/plans/mcp-server.md`. Runtime details: `docs/ctx/mc
    }
    ```
    For prod data instead of local dev data, set `FINOS_API_BASE_URL` to
-   `https://finos.arunsharma.me/api` (routes through the public Next.js
+   `https://finos.example.com/api` (routes through the public Next.js
    rewrite — port 8000 is Docker-internal only, not reachable directly).
 
 Don't commit a real token into a checked-in `.mcp.json` — treat it like any
@@ -61,7 +61,7 @@ registered as a **remote custom MCP connector**, the same way the Groww/
 IndMoney connectors work in your claude.ai account:
 
 1. In claude.ai → Settings → Connectors → Add custom connector.
-2. Server URL: `https://finos.arunsharma.me/mcp`.
+2. Server URL: `https://finos.example.com/mcp`.
 3. claude.ai registers itself automatically (dynamic client registration) and
    redirects you to log into FinOS if needed, then to a consent screen
    ("Claude wants to connect to your FinOS data") — approve it.

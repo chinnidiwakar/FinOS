@@ -35,7 +35,7 @@ export default async function SettingsPage() {
     smsSenderRules = await serverApi.ingest.smsSenders.list();
   } catch { /* API offline */ }
   // Reflects wherever this page is actually being served from (localhost:3000
-  // in dev, https://finos.arunsharma.me in prod) — the same "/api" prefix
+  // in dev, https://finos.example.com in prod) — the same "/api" prefix
   // Next.js already rewrites to the API for every other request, so it works
   // for a laptop-local MCP server *and* one running on the VPS unchanged.
   const hdrs = await headers();

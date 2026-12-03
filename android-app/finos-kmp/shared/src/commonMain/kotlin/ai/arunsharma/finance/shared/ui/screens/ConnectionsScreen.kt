@@ -4,6 +4,7 @@ import ai.arunsharma.finance.shared.api.models.ConnectionRead
 import ai.arunsharma.finance.shared.api.models.ConnectionsResponse
 import ai.arunsharma.finance.shared.api.models.ProviderCard
 import ai.arunsharma.finance.shared.api.repos.MFCentralStatus
+import ai.arunsharma.finance.shared.auth.TokenStore
 import ai.arunsharma.finance.shared.common.UiState
 import ai.arunsharma.finance.shared.ui.components.ErrorContent
 import ai.arunsharma.finance.shared.ui.components.FinCard
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -84,8 +86,9 @@ private fun ConnectionsContent(data: ConnectionsResponse, mfCentralStatus: MFCen
         item { MFCentralConnectCard(mfCentralStatus) }
 
         item {
+            val host = remember { TokenStore().loadServerHost() }
             Text(
-                "To connect or disconnect accounts, visit the web app at finos.arunsharma.me/connections",
+                "To connect or disconnect accounts, visit the web app at $host/connections",
                 style = MaterialTheme.typography.bodySmall,
                 color = NocturneColors.TextMuted,
             )

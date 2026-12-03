@@ -161,14 +161,21 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# CORS — tighten origins before internet deployment
+# CORS — dynamically includes PUBLIC_BASE_URL and any extra CORS_ORIGINS
+_cors_origins = [
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+]
+if settings.public_base_url:
+    _cors_origins.append(settings.public_base_url)
+if settings.cors_origins:
+    _cors_origins.extend(
+        o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:3000",
-        "http://localhost:3000",
-        "https://finos.arunsharma.me",
-    ],
+    allow_origins=list(dict.fromkeys(_cors_origins)),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 data class SettingsData(
     val person: PersonInfo,
     val smsToken: String,
+    val serverUrl: String,
 )
 
 class SettingsViewModel(private val repo: SettingsRepo, private val tokenStore: TokenStore) : ViewModel() {
@@ -24,7 +25,7 @@ class SettingsViewModel(private val repo: SettingsRepo, private val tokenStore: 
 
     init { load() }
 
-    private fun load() {
+    fun load() {
         viewModelScope.launch {
             _state.value = UiState.Loading
             val person = repo.getMe().getOrElse {
@@ -33,7 +34,13 @@ class SettingsViewModel(private val repo: SettingsRepo, private val tokenStore: 
             }
             val token = repo.getSmsToken().getOrNull()?.token ?: ""
             if (token.isNotEmpty()) tokenStore.saveSmsToken(token)
-            _state.value = UiState.Success(SettingsData(person, token))
+            _state.value = UiState.Success(SettingsData(person, token, tokenStore.loadServerUrl()))
         }
+    }
+
+    fun updateServerUrl(url: String) {
+        tokenStore.saveServerUrl(url)
+        val current = (_state.value as? UiState.Success)?.data ?: return
+        _state.value = UiState.Success(current.copy(serverUrl = tokenStore.loadServerUrl()))
     }
 }

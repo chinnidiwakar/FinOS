@@ -22,6 +22,9 @@ class AuthViewModel(
     private val _loginState = MutableStateFlow<UiState<Unit>?>(null)
     val loginState: StateFlow<UiState<Unit>?> = _loginState.asStateFlow()
 
+    private val _serverUrl = MutableStateFlow(tokenStore.loadServerUrl())
+    val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
+
     init {
         viewModelScope.launch {
             sessionEventBus.unauthorized.collect {
@@ -36,7 +39,15 @@ class AuthViewModel(
         }
     }
 
-    fun login(email: String, password: String) {
+    fun setServerUrl(url: String) {
+        tokenStore.saveServerUrl(url)
+        _serverUrl.value = tokenStore.loadServerUrl()
+    }
+
+    fun login(email: String, password: String, serverUrl: String? = null) {
+        if (serverUrl != null) {
+            setServerUrl(serverUrl)
+        }
         viewModelScope.launch {
             _loginState.value = UiState.Loading
             authRepo.login(email, password).fold(

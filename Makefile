@@ -226,7 +226,7 @@ prod-migrate:
 # ── TLS certificates (Let's Encrypt) ─────────────────────────────────────────
 # System nginx + certbot on the VPS handle TLS — no Docker certbot needed.
 # Run once on the VPS after DNS is pointed and nginx config is in place:
-#   certbot --nginx -d finos.arunsharma.me
+#   certbot --nginx -d finos.yourdomain.com
 # Certbot auto-installs renewal via systemd timer; nothing else to configure.
 
 # ── Basic auth ────────────────────────────────────────────────────────────────

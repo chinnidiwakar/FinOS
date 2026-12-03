@@ -25,7 +25,6 @@ class SmsSenderConfigWorker(
 
     companion object {
         private const val TAG = "SmsSenderConfigWorker"
-        private const val BASE_URL = "https://finos.arunsharma.me"
         private const val SENDERS_PATH = "/v1/ingest/sms/senders"
     }
 
@@ -39,22 +38,29 @@ class SmsSenderConfigWorker(
         }
 
         try {
-            val conn = (URL("$BASE_URL$SENDERS_PATH").openConnection() as HttpURLConnection).apply {
+            val baseUrl = tokenStore.loadServerUrl()
+            val conn = (URL("$baseUrl$SENDERS_PATH").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("X-API-Key", smsToken)
                 connectTimeout = 15_000
                 readTimeout = 30_000
             }
 
-            val code = conn.responseCode
-            if (code !in 200..299) {
+            val (code, responseBody) = try {
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    status to ""
+                } else {
+                    status to conn.inputStream.bufferedReader().use { it.readText() }
+                }
+            } finally {
                 conn.disconnect()
+            }
+
+            if (code !in 200..299) {
                 Log.w(TAG, "Sender-config fetch failed — HTTP $code")
                 return@withContext if (code >= 500) Result.retry() else Result.failure()
             }
-
-            val responseBody = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
 
             val senders = JSONObject(responseBody).getJSONArray("senders")
             val patterns = (0 until senders.length()).map { senders.getJSONObject(it).getString("pattern") }

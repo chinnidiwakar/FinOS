@@ -12,7 +12,10 @@ class Settings(BaseSettings):
     # Generate: python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     encryption_key: str = ""
     debug: bool = False
-    default_person_name: str = "Arun"
+    default_person_name: str = "Owner"
+
+    # Optional comma-separated list of additional allowed CORS origins
+    cors_origins: str = ""
 
     # Shared secret for SMS/email ingest endpoint (Android app → FinOS)
     # Generate: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -35,7 +38,7 @@ class Settings(BaseSettings):
     gmail_client_id: str = ""
     gmail_client_secret: str = ""
     gmail_refresh_token: str = ""
-    gmail_user: str = ""          # mailbox address, e.g. arun@gmail.com
+    gmail_user: str = ""          # mailbox address, e.g. you@gmail.com
 
     # Google OAuth app for per-profile connections (Connections page).
     # Must be a "Web application" OAuth client with the callback redirect URIs
@@ -52,11 +55,12 @@ class Settings(BaseSettings):
     indmoney_oauth_client_secret: str = ""
 
     # Public origin the browser hits — used to build OAuth redirect_uri and the
-    # post-callback web redirect. Prod: https://finos.arunsharma.me
+    # post-callback web redirect. Prod: https://finos.example.com
     public_base_url: str = "http://localhost:3000"
 
     @model_validator(mode="after")
     def _default_google_oauth(self) -> "Settings":
+        self.public_base_url = self.public_base_url.rstrip("/")
         if not self.google_oauth_client_id:
             self.google_oauth_client_id = self.gmail_client_id
         if not self.google_oauth_client_secret:

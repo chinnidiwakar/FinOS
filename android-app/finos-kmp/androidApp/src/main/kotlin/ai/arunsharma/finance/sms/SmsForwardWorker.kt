@@ -19,8 +19,6 @@ class SmsForwardWorker(
 
     companion object {
         private const val TAG = "SmsForwardWorker"
-        // Same base URL used by the shared Ktor client
-        private const val BASE_URL = "https://finos.arunsharma.me"
         private const val INGEST_PATH = "/v1/ingest/sms"
     }
 
@@ -50,7 +48,8 @@ class SmsForwardWorker(
                 put("received_at", receivedAt)
             }.toString()
 
-            val conn = (URL("$BASE_URL$INGEST_PATH").openConnection() as HttpURLConnection).apply {
+            val baseUrl = tokenStore.loadServerUrl()
+            val conn = (URL("$baseUrl$INGEST_PATH").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("X-API-Key", smsToken)
@@ -59,10 +58,12 @@ class SmsForwardWorker(
                 doOutput = true
             }
 
-            OutputStreamWriter(conn.outputStream).use { it.write(payload) }
-
-            val code = conn.responseCode
-            conn.disconnect()
+            val code = try {
+                OutputStreamWriter(conn.outputStream).use { it.write(payload) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
 
             when {
                 code in 200..299 -> {

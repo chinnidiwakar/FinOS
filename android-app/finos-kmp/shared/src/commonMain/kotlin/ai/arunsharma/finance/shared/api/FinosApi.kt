@@ -14,8 +14,6 @@ import kotlinx.serialization.json.Json
 class FinosApi(tokenStore: TokenStore, sessionEventBus: SessionEventBus) {
 
     companion object {
-        const val BASE_URL = "https://finos.arunsharma.me"
-
         // These already carry their own credential/session-state handling — a 401
         // from either one is expected user-facing behavior, not a dead session to react to.
         private val AUTH_PATHS = setOf("/v1/auth/login", "/v1/auth/logout")
@@ -47,7 +45,7 @@ class FinosApi(tokenStore: TokenStore, sessionEventBus: SessionEventBus) {
         }
         install(sessionExpiryPlugin)
         defaultRequest {
-            url(BASE_URL)
+            url(tokenStore.loadServerUrl())
         }
     }
 }

@@ -12,8 +12,9 @@ import { Card, CardContent } from "@/components/ui/card";
 export function LoginForm() {
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const from   = searchParams.get("from") ?? "/dashboard";
-  const reason = searchParams.get("reason");
+  const rawFrom = searchParams.get("from") ?? "/dashboard";
+  const from    = rawFrom.startsWith("/") && !rawFrom.startsWith("//") ? rawFrom : "/dashboard";
+  const reason  = searchParams.get("reason");
 
   const [email,    setEmail]    = useState("");
   const [password, setPassword] = useState("");
