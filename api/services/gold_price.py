@@ -21,7 +21,9 @@ from api.repos.holdings import upsert_holding_valuation
 logger = logging.getLogger(__name__)
 
 _GROWW_GOLD_RATES_URL = "https://resources.groww.in/web-assets/json/growth/gold-rates.json"
-_GOLDPRICE_INR_URL = "https://data-asg.goldprice.org/dbXRates/INR"
+_GROWW_SILVER_RATES_URL = "https://resources.groww.in/web-assets/json/growth/silver-rates.json"
+_YAHOO_SILVER_URL = "https://query1.finance.yahoo.com/v8/finance/chart/SI=F?interval=1d&range=1d"
+_YAHOO_USDINR_URL = "https://query1.finance.yahoo.com/v8/finance/chart/INR=X?interval=1d&range=1d"
 _TROY_OZ_TO_GRAMS = Decimal("31.1034768")
 # India retail bullion landed factor over international spot (customs + GST)
 _INDIA_BULLION_FACTOR = Decimal("1.09")
@@ -83,18 +85,36 @@ async def fetch_india_24k_price_per_gram(city: str = _DEFAULT_CITY) -> Decimal:
         raise
 
 
-async def fetch_india_silver_price_per_gram() -> Decimal:
-    """Today's 999 Silver rate (INR/gram), with Redis cache fallback."""
-    cache_key = "finos:metal_rate:silver_999"
+async def fetch_india_silver_price_per_gram(city: str = _DEFAULT_CITY) -> Decimal:
+    """Today's 999 Silver rate (INR/gram) from Groww, with Yahoo + Redis cache fallback."""
+    cache_key = f"finos:metal_rate:silver_999:{city.strip().lower()}"
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(_GOLDPRICE_INR_URL, headers={"User-Agent": "Mozilla/5.0"})
+            resp = await client.get(_GROWW_SILVER_RATES_URL)
         resp.raise_for_status()
-        items = resp.json().get("items") or []
-        if not items or not items[0].get("xagPrice"):
-            raise ValueError("Missing xagPrice in silver feed")
-        xag_per_oz = Decimal(str(items[0]["xagPrice"]))
-        price = ((xag_per_oz / _TROY_OZ_TO_GRAMS) * _INDIA_BULLION_FACTOR).quantize(Decimal("0.01"))
+        rates = resp.json()["rates"]
+        price: Decimal | None = None
+        for row in rates:
+            if row["city"].strip().lower() == city.strip().lower():
+                price = Decimal(str(row["todayPrice"]))
+                break
+        if price is None:
+            price = Decimal(str(rates[0]["todayPrice"]))
+        price = price.quantize(Decimal("0.01"))
+        await _cache_rate(cache_key, price)
+        return price
+    except Exception:
+        logger.debug("silver price: Groww feed failed, trying Yahoo spot fallback", exc_info=True)
+
+    try:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        async with httpx.AsyncClient(timeout=10, headers=headers) as client:
+            r_si, r_fx = await client.get(_YAHOO_SILVER_URL), await client.get(_YAHOO_USDINR_URL)
+        r_si.raise_for_status()
+        r_fx.raise_for_status()
+        xag_usd = Decimal(str(r_si.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
+        usd_inr = Decimal(str(r_fx.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
+        price = ((xag_usd * usd_inr / _TROY_OZ_TO_GRAMS) * _INDIA_BULLION_FACTOR).quantize(Decimal("0.01"))
         await _cache_rate(cache_key, price)
         return price
     except Exception:

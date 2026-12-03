@@ -90,6 +90,7 @@ export function GoldClient({
     let duplicates = 0;
     const errors: string[] = [];
     let lastImportedMsg = "";
+    let lastDuplicateMsg = "";
 
     try {
       for (const file of fileList) {
@@ -104,6 +105,7 @@ export function GoldClient({
           }
           if (data.status === "duplicate") {
             duplicates += 1;
+            lastDuplicateMsg = `Invoice ${data.invoice_no} was already imported (duplicate skipped).`;
           } else {
             imported += 1;
             lastImportedMsg = `Imported ${data.grams}g ${data.metal} (${formatINR(data.invested)}) from invoice ${data.invoice_no}.`;
@@ -119,6 +121,8 @@ export function GoldClient({
 
       if (fileList.length === 1 && imported === 1 && lastImportedMsg) {
         setMsg(lastImportedMsg);
+      } else if (fileList.length === 1 && duplicates === 1 && lastDuplicateMsg) {
+        setMsg(lastDuplicateMsg);
       } else if (imported > 0 || duplicates > 0) {
         const parts: string[] = [];
         if (imported > 0) parts.push(`${imported} invoice${imported > 1 ? "s" : ""} imported`);
