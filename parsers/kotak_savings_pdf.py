@@ -164,6 +164,7 @@ def _extract_transactions(text: str, opening_balance: Decimal) -> list[ParsedTxn
 
 class KotakSavingsPDFParser(BaseParser):
     bank_name = "Kotak Mahindra Bank"
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

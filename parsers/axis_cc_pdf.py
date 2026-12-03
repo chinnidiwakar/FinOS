@@ -139,6 +139,7 @@ def _extract_summary(text: str, pages_text: list[str]) -> StatementSummary | Non
 
 class AxisCCPDFParser(BaseParser):
     bank_name = "Axis Bank"
+    account_type = "credit_card"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

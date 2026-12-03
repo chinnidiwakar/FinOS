@@ -32,8 +32,14 @@ PARSERS: list[type[BaseParser]] = [
 ]
 
 
-def find_parser(file_path: Path, password: str | None = None) -> BaseParser | None:
+def find_parser(
+    file_path: Path,
+    password: str | None = None,
+    holding_type: str | None = None,
+) -> BaseParser | None:
     for cls in PARSERS:
+        if holding_type and cls.account_type and cls.account_type != holding_type:
+            continue
         try:
             if cls.detect(file_path, password=password):
                 return cls(password=password)

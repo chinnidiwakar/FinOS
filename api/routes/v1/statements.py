@@ -53,8 +53,17 @@ async def upload_statement(
     try:
         # Detect parser name for the response before delegating
         from api.services.parser_registry import find_parser
-        parser = find_parser(tmp_path, password=password or None)
+        parser = find_parser(tmp_path, password=password or None, holding_type=holding.holding_type)
         if parser is None:
+            other = find_parser(tmp_path, password=password or None)
+            if other is not None and other.account_type and other.account_type != holding.holding_type:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"'{file.filename}' is a {other.account_type.replace('_', ' ')} statement, "
+                        f"but you selected '{holding.nickname}' ({holding.holding_type.replace('_', ' ')})."
+                    ),
+                )
             raise HTTPException(
                 status_code=422,
                 detail=f"No parser matched '{file.filename}'. Supported: Axis PDF/CSV, HDFC TXT, Axis CC XLSX, HDFC CC CSV, SBI PDF.",

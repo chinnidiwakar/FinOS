@@ -84,6 +84,7 @@ def _parse_row(row: dict) -> ParsedTxn | None:
 
 
 class AxisSavingsCSVParser(BaseParser):
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

@@ -148,6 +148,7 @@ def _extract_transactions(lines: list[str]) -> list[ParsedTxn]:
 
 class AxisRelationshipStatementPDFParser(BaseParser):
     bank_name = "Axis Bank"
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

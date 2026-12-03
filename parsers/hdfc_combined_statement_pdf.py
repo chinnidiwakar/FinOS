@@ -148,6 +148,7 @@ def _extract_transactions(lines: list[str]) -> list[ParsedTxn]:
 
 class HdfcCombinedStatementPDFParser(BaseParser):
     bank_name = "HDFC Bank"
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

@@ -88,6 +88,7 @@ def _parse_row(row: list) -> ParsedTxn | None:
 
 
 class SbiSavingsPDFParser(BaseParser):
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

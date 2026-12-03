@@ -249,6 +249,7 @@ def _extract_summary(pages_text: list[str]) -> StatementSummary | None:
 
 class HdfcCCPDFParser(BaseParser):
     bank_name = "HDFC Bank"
+    account_type = "credit_card"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

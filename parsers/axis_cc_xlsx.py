@@ -135,6 +135,7 @@ def _extract_summary(rows: list[tuple]) -> StatementSummary | None:
 
 class AxisCCXLSXParser(BaseParser):
     bank_name = "Axis Bank"
+    account_type = "credit_card"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

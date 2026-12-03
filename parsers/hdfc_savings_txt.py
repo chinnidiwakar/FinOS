@@ -98,6 +98,7 @@ def _find_header_idx(lines: list[str]) -> int | None:
 
 
 class HdfcSavingsTXTParser(BaseParser):
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

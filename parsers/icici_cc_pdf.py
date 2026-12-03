@@ -173,6 +173,7 @@ def _extract_summary(text: str) -> StatementSummary | None:
 
 class IciciCCPDFParser(BaseParser):
     bank_name = "ICICI Bank"
+    account_type = "credit_card"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

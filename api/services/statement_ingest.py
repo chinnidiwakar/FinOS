@@ -168,8 +168,18 @@ async def ingest_statement_file(
     Returns (inserted, skipped).
     Raises ValueError if no parser matches.
     """
-    parser = find_parser(path, password=password)
+    from api.models.holdings import Holding
+    holding = await db.get(Holding, holding_id)
+    holding_type = holding.holding_type if holding else None
+    parser = find_parser(path, password=password, holding_type=holding_type)
     if parser is None:
+        # Check if a parser exists for a *different* account type so we give a clear error
+        other = find_parser(path, password=password)
+        if other is not None and holding_type and other.account_type and other.account_type != holding_type:
+            raise ValueError(
+                f"Statement '{path.name}' is a {other.account_type.replace('_', ' ')} statement, "
+                f"but the selected holding is a {holding_type.replace('_', ' ')}."
+            )
         raise ValueError(f"No parser matched '{path.name}'")
     return await _run_ingest(
         db, parser, path, holding_id, person_id,
@@ -202,11 +212,14 @@ async def ingest_statement_bytes(
         tmp_path = Path(tmp.name)
 
     try:
+        from api.models.holdings import Holding
+        holding = await db.get(Holding, holding_id)
+        holding_type = holding.holding_type if holding else None
         candidates: list[str | None] = list(candidate_passwords) if candidate_passwords else [None]
         parser: BaseParser | None = None
         working_password: str | None = None
         for pw in candidates:
-            p = find_parser(tmp_path, password=pw)
+            p = find_parser(tmp_path, password=pw, holding_type=holding_type)
             if p is not None:
                 parser = p
                 working_password = pw

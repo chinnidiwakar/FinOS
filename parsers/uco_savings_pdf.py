@@ -79,6 +79,7 @@ def _split_date_line(line: str) -> tuple[str, str, str, str] | None:
 
 
 class UcoBankSavingsPDFParser(BaseParser):
+    account_type = "savings_account"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:

@@ -119,6 +119,7 @@ def _extract_summary(lines: list[str]) -> StatementSummary | None:
 
 class HdfcCCCSVParser(BaseParser):
     bank_name = "HDFC Bank"
+    account_type = "credit_card"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:
