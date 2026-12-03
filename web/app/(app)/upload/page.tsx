@@ -17,6 +17,7 @@ const BANK_FORMATS = [
   { bank: "SBI",            type: "Savings",     format: "PDF",  note: "Net Banking → Account Statement (password-protected)" },
   { bank: "UCO Bank",       type: "Savings",     format: "PDF",  note: "Net Banking → Account Statement" },
   { bank: "Kotak Mahindra Bank", type: "Savings", format: "PDF", note: "Net Banking → Account Statement (password-protected)" },
+  { bank: "IDBI Bank",           type: "Savings", format: "PDF", note: "Net Banking / Email Statement (password is your Customer ID)" },
 ];
 
 const PPF_FORMATS = [

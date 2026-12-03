@@ -88,6 +88,9 @@ _DISCOVERY_DOMAINS = [
     "@rbl.bank.in",
     "@aubank.bank.in",          # AU Small Finance Bank
     "@equitasbank.bank.in",
+    "@idbi.bank.in",
+    "@idbi.co.in",
+    "@idbibank.com",
 
     # --- Legacy / pre-mandate domains (still in use during transition) ---
     "@icicibank.com",
@@ -392,6 +395,9 @@ _BANK_SENDER_MAP = {
     "kotak.bank.in": "kotak",
     "kotak.com": "kotak",
     "federalbank.co.in": "federal",  # Scapia Federal Credit Card (co-branded, issued by Federal Bank)
+    "idbi.bank.in": "idbi",
+    "idbi.co.in": "idbi",
+    "idbibank.com": "idbi",
     "camsonline.com": "cams",        # CAMS/KFintech Consolidated Account Statement mailback
 }
 
@@ -412,6 +418,7 @@ _BANK_INSTITUTION_HINTS = {
     "icici": "icici",
     "kotak": "kotak",
     "federal": "federal",
+    "idbi": "idbi",
 }
 
 

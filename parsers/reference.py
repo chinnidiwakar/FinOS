@@ -42,6 +42,8 @@ _PATTERNS: list[tuple[str, re.Pattern, int]] = [
     ("upi_rrn", re.compile(r"UPI/P2[MAP]/(\d{12})\b", re.I), 1),
     # SBI statement:  UPI/DR/509112624204/payee  or  UPI/CR/546562541054/sender
     ("upi_rrn", re.compile(r"UPI/[DC]R/(\d{12})\b", re.I), 1),
+    # IDBI / generic slash form:  UPI/627444349965/CRED
+    ("upi_rrn", re.compile(r"\bUPI/(\d{12})(?:/|\b)", re.I), 1),
     # HDFC card SMS:  ... by UPI 514252630050 On ...
     ("upi_rrn", re.compile(r"\bby UPI\s+(\d{12})\b", re.I), 1),
     # HDFC email:  Your UPI transaction reference number is 514143470808

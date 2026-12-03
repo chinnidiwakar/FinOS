@@ -111,66 +111,80 @@ def _extract_txns_from_text(text: str) -> list[ParsedTxn]:
     """
     from api.models.transactions import TxnType
 
-    # Separate regex for debit (has description before amount) vs credit (no desc on same line)
-    _debit_re = re.compile(
+    # Single-line row: date|time  description  [+ ]C amount [l]
+    # Note: "+ " immediately before "C" indicates a credit (bill payment or refund).
+    # A "+ 60" / "- 510" in the Rewards column before "C" is NOT a credit sign.
+    _single_re = re.compile(
         r"^(\d{2}/\d{2}/\d{4})\|\s*\d{2}:\d{2}\s+"
-        r"(.+?)\s+C\s*([\d,]+(?:\.\d+)?)\s*[lL]?\s*$"
+        r"(.+?)\s+"
+        r"(?:(\+)\s*)?C\s*([\d,]+(?:\.\d+)?)\s*[lL]?\s*$"
     )
+    # Wrapped credit row: date|time  + C amount [l] (description on following lines)
     _credit_re = re.compile(
         r"^(\d{2}/\d{2}/\d{4})\|\s*\d{2}:\d{2}\s+"
         r"\+\s*C\s*([\d,]+(?:\.\d+)?)\s*[lL]?\s*$"
     )
+    _rewards_tail_re = re.compile(r"\s+[+-]\s*\d+\s*$")
 
     txns: list[ParsedTxn] = []
     lines = text.splitlines()
     i = 0
 
     while i < len(lines):
-        line = lines[i].strip()
+        line = lines[i].replace("(cid:1)", " ").replace("\x01", " ").strip()
 
-        # Credit row: description on following lines
+        # Wrapped credit row: description on following lines
         cm = _credit_re.match(line)
         if cm:
             txn_date = _parse_date(cm.group(1))
             amount = _parse_amount(cm.group(2))
             i += 1
             if txn_date and amount and amount != 0:
-                # Collect description lines until next txn row or blank
                 desc_parts: list[str] = []
                 while i < len(lines):
-                    nxt = lines[i].strip()
-                    if not nxt or _debit_re.match(nxt) or _credit_re.match(nxt):
+                    nxt = lines[i].replace("(cid:1)", " ").replace("\x01", " ").strip()
+                    if not nxt or _single_re.match(nxt) or _credit_re.match(nxt):
                         break
                     if "DATE & TIME" in nxt and "TRANSACTION" in nxt:
                         break
                     desc_parts.append(nxt)
                     i += 1
                 desc = " ".join(desc_parts).strip() or "CC Payment"
+                is_payment = any(k in desc.lower() for k in _YEAREND_PAYMENT_KEYWORDS)
                 ref = extract_reference_value(desc.replace("\n", ""))
                 txns.append(ParsedTxn(
                     txn_date=txn_date,
                     amount=amount,   # credit = positive
                     description_raw=desc,
                     reference=ref,
-                    extra={"txn_type": TxnType.cc_payment},
+                    extra={"txn_type": TxnType.cc_payment if is_payment else TxnType.refund},
                 ))
             continue
 
-        # Debit row: description on same line
-        dm = _debit_re.match(line)
-        if dm:
-            txn_date = _parse_date(dm.group(1))
-            desc = dm.group(2).strip()
-            amount = _parse_amount(dm.group(3))
+        # Single-line row (debit or credit with inline description)
+        sm = _single_re.match(line)
+        if sm:
+            txn_date = _parse_date(sm.group(1))
+            raw_desc = _rewards_tail_re.sub("", sm.group(2)).strip()
+            desc = " ".join(raw_desc.split())
+            is_credit = sm.group(3) == "+"
+            amount = _parse_amount(sm.group(4))
             i += 1
             if txn_date and amount and amount != 0 and desc:
                 ref = extract_reference_value(desc.replace("\n", ""))
+                if is_credit:
+                    is_payment = any(k in desc.lower() for k in _YEAREND_PAYMENT_KEYWORDS)
+                    txn_type = TxnType.cc_payment if is_payment else TxnType.refund
+                    signed = amount
+                else:
+                    txn_type = TxnType.standard
+                    signed = -amount
                 txns.append(ParsedTxn(
                     txn_date=txn_date,
-                    amount=-amount,  # debit = negative
+                    amount=signed,
                     description_raw=desc,
                     reference=ref,
-                    extra={"txn_type": TxnType.standard},
+                    extra={"txn_type": txn_type},
                 ))
             continue
 
@@ -269,7 +283,7 @@ class HdfcCCPDFParser(BaseParser):
         txns: list[ParsedTxn] = []
         with pdfplumber.open(file, password=pw) as pdf:
             for page in pdf.pages:
-                text = page.extract_text() or ""
+                text = page.extract_text(layout=True) or page.extract_text() or ""
                 txns.extend(_extract_txns_from_text(text))
         return txns
 
