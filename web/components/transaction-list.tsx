@@ -19,6 +19,7 @@ interface Props {
   transactions: Transaction[];
   accountMap: Record<string, AccountInfo>;
   usedCategories: string[];
+  counterparties?: { id: string; name: string }[];
 }
 
 function amountColorClass(amt: number, t: Transaction) {
@@ -53,7 +54,7 @@ function TxnSignals({ t }: { t: Transaction }) {
 
 // ── Expanded detail panel ─────────────────────────────────────────────────────
 
-function DetailPanel({ t, usedCategories, onCollapse, onNoteChange }: { t: Transaction; usedCategories: string[]; onCollapse: () => void; onNoteChange: (note: string | null) => void }) {
+function DetailPanel({ t, usedCategories, counterparties, onCollapse, onNoteChange }: { t: Transaction; usedCategories: string[]; counterparties?: { id: string; name: string }[]; onCollapse: () => void; onNoteChange: (note: string | null) => void }) {
   const meta: string[] = [];
   if (t.txn_ref) meta.push(`Ref: ${t.txn_ref}`);
   meta.push(`Source: ${t.source}`);
@@ -78,7 +79,16 @@ function DetailPanel({ t, usedCategories, onCollapse, onNoteChange }: { t: Trans
       {/* Category */}
       <div>
         <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-2">Category</p>
-        <CategoryEdit txnId={t.id} category={t.category} userCategory={t.user_category} usedCategories={usedCategories} inline />
+        <CategoryEdit
+          txnId={t.id}
+          category={t.category}
+          userCategory={t.user_category}
+          usedCategories={usedCategories}
+          counterparties={counterparties}
+          nature={t.nature}
+          counterpartyId={t.counterparty_id}
+          inline
+        />
       </div>
 
       {/* Note */}
@@ -101,12 +111,13 @@ function DetailPanel({ t, usedCategories, onCollapse, onNoteChange }: { t: Trans
 
 // ── Mobile card list ──────────────────────────────────────────────────────────
 
-function MobileRow({ t, acct, expanded, onToggle, usedCategories }: {
+function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties }: {
   t: Transaction;
   acct: AccountInfo | undefined;
   expanded: boolean;
   onToggle: () => void;
   usedCategories: string[];
+  counterparties?: { id: string; name: string }[];
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
@@ -140,7 +151,15 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories }: {
         {/* Category badge + note preview (only when collapsed) */}
         {!expanded && (
           <div className="flex items-center gap-2 flex-wrap">
-            <CategoryEdit txnId={t.id} category={t.category} userCategory={t.user_category} usedCategories={usedCategories} />
+            <CategoryEdit
+              txnId={t.id}
+              category={t.category}
+              userCategory={t.user_category}
+              usedCategories={usedCategories}
+              counterparties={counterparties}
+              nature={t.nature}
+              counterpartyId={t.counterparty_id}
+            />
             {currentNote && (
               <span className="text-xs text-muted-foreground italic line-clamp-1">📝 {currentNote}</span>
             )}
@@ -165,14 +184,14 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories }: {
       {/* Expanded detail */}
       {expanded && (
         <div className="px-4 py-4 bg-muted/10">
-          <DetailPanel t={t} usedCategories={usedCategories} onCollapse={onToggle} onNoteChange={setCurrentNote} />
+          <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} onCollapse={onToggle} onNoteChange={setCurrentNote} />
         </div>
       )}
     </div>
   );
 }
 
-function MobileList({ transactions, accountMap, usedCategories }: Props) {
+function MobileList({ transactions, accountMap, usedCategories, counterparties }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const toggle = useCallback((id: string) => setExpandedId(prev => prev === id ? null : id), []);
 
@@ -187,6 +206,7 @@ function MobileList({ transactions, accountMap, usedCategories }: Props) {
             expanded={expandedId === t.id}
             onToggle={() => toggle(t.id)}
             usedCategories={usedCategories}
+            counterparties={counterparties}
           />
         ))}
       </CardContent>
@@ -196,12 +216,13 @@ function MobileList({ transactions, accountMap, usedCategories }: Props) {
 
 // ── Desktop table ─────────────────────────────────────────────────────────────
 
-function DesktopRow({ t, acct, expanded, onToggle, usedCategories }: {
+function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterparties }: {
   t: Transaction;
   acct: AccountInfo | undefined;
   expanded: boolean;
   onToggle: () => void;
   usedCategories: string[];
+  counterparties?: { id: string; name: string }[];
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
@@ -235,7 +256,15 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories }: {
         </td>
 
         <td className="px-4 py-3">
-          <CategoryEdit txnId={t.id} category={t.category} userCategory={t.user_category} usedCategories={usedCategories} />
+          <CategoryEdit
+            txnId={t.id}
+            category={t.category}
+            userCategory={t.user_category}
+            usedCategories={usedCategories}
+            counterparties={counterparties}
+            nature={t.nature}
+            counterpartyId={t.counterparty_id}
+          />
         </td>
 
         <td className={`px-4 py-3 text-right font-mono font-semibold ${amountColorClass(amt, t)}`}>
@@ -260,7 +289,7 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories }: {
       {expanded && (
         <tr className="border-b bg-muted/5">
           <td colSpan={6} className="px-6 py-5">
-            <DetailPanel t={t} usedCategories={usedCategories} onCollapse={onToggle} onNoteChange={setCurrentNote} />
+            <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} onCollapse={onToggle} onNoteChange={setCurrentNote} />
           </td>
         </tr>
       )}
@@ -268,7 +297,7 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories }: {
   );
 }
 
-function DesktopTable({ transactions, accountMap, usedCategories }: Props) {
+function DesktopTable({ transactions, accountMap, usedCategories, counterparties }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const toggle = useCallback((id: string) => setExpandedId(prev => prev === id ? null : id), []);
 
@@ -299,6 +328,7 @@ function DesktopTable({ transactions, accountMap, usedCategories }: Props) {
                     expanded={expandedId === t.id}
                     onToggle={() => toggle(t.id)}
                     usedCategories={usedCategories}
+                    counterparties={counterparties}
                   />
                 ))}
               </tbody>

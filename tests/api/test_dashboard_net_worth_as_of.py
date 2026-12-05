@@ -1,7 +1,7 @@
 """
-DashboardSummary.net_worth_as_of — the most recent valuation date among
-holdings feeding net_worth, so the UI can flag the figure as stale if
-nothing has synced in a while.
+DashboardSummary.net_worth_as_of — the oldest valuation date among holdings
+feeding net_worth, because a composite total is only as fresh as its stalest
+included component.
 """
 
 import uuid
@@ -46,12 +46,12 @@ async def person_with_two_holdings(db_session):
     return person, old_date, new_date
 
 
-async def test_net_worth_as_of_uses_most_recent_valuation(db_session, person_with_two_holdings):
+async def test_net_worth_as_of_uses_oldest_included_valuation(db_session, person_with_two_holdings):
     person, old_date, new_date = person_with_two_holdings
 
     summary = await get_summary(db=db_session, person_id=person.id)
 
-    assert summary.net_worth_as_of == str(new_date)
+    assert summary.net_worth_as_of == str(old_date)
 
 
 async def test_net_worth_as_of_none_when_no_valuations(db_session):

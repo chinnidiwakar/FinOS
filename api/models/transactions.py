@@ -11,6 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from api.core.database import Base
 
 if TYPE_CHECKING:
+    from api.models.counterparties import Counterparty
     from api.models.holdings import Holding
     from api.models.persons import Person
 
@@ -33,6 +34,45 @@ class TxnType(str, enum.Enum):
 EXCLUDED_FROM_SPEND = frozenset({TxnType.transfer, TxnType.cc_payment, TxnType.investment})
 
 
+class MoneyNature(str, enum.Enum):
+    """What a "not my money" transaction is, independent of its category.
+
+    A non-null `nature` means the row must be excluded from income/expense
+    analytics AND adjusted out of "my" net worth — the money either belongs to
+    someone else (payable) or is owed to me (receivable). See
+    api/routes/v1/counterparties.py for the derived balances.
+
+    Side mapping is what makes balances derivable from the signed amount alone:
+      receivable: outflow (amount<0) increases what they owe me, inflow reduces it
+      payable:    inflow (amount>0) increases what I hold for them, outflow reduces it
+    """
+
+    lending = "lending"              # I lent money           -> they owe me
+    reimbursement = "reimbursement"  # I paid on their behalf -> they owe me
+    custody = "custody"              # I hold their money     -> I owe them
+    borrowing = "borrowing"          # I borrowed money       -> I owe them
+    pass_through = "pass_through"    # routed through me      -> I owe them until forwarded
+
+
+# Natures whose balance lands on the asset side (they owe me).
+RECEIVABLE_NATURES = frozenset({MoneyNature.lending, MoneyNature.reimbursement})
+# Natures whose balance lands on the liability side (I hold / owe them).
+PAYABLE_NATURES = frozenset({MoneyNature.custody, MoneyNature.borrowing, MoneyNature.pass_through})
+
+VALID_NATURES = frozenset(n.value for n in MoneyNature)
+
+# Human labels written to user_category when a nature is set (display only —
+# deliberately NOT added to STANDARD_CATEGORIES so nobody can pick them from the
+# normal category list without the nature toggle and silently get miscounted).
+NATURE_CATEGORY_LABELS = {
+    MoneyNature.lending: "Lending",
+    MoneyNature.reimbursement: "Reimbursement",
+    MoneyNature.custody: "Held for Others",
+    MoneyNature.borrowing: "Borrowing",
+    MoneyNature.pass_through: "Pass-through",
+}
+
+
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
@@ -41,6 +81,8 @@ class Transaction(Base):
         Index("ix_transactions_txn_type", "txn_type"),
         Index("ix_transactions_category", "category"),
         Index("ix_transactions_merchant_clean", "merchant_clean"),
+        Index("ix_transactions_counterparty_id", "counterparty_id"),
+        Index("ix_transactions_nature", "nature"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -64,6 +106,13 @@ class Transaction(Base):
     subcategory: Mapped[str | None] = mapped_column(String)
     user_subcategory: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(Text)
+    # "Not my money" tagging — see MoneyNature. NULL on ordinary income/expense
+    # rows; when set, the row is excluded from spend/income analytics and
+    # adjusted out of net worth under its counterparty.
+    nature: Mapped[str | None] = mapped_column(String)
+    counterparty_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("counterparties.id", ondelete="SET NULL")
+    )
     # sha256(account_id|txn_date|amount|description_raw) — idempotent re-ingestion
     source_row_hash: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     is_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -83,6 +132,7 @@ class Transaction(Base):
     account: Mapped["Holding"] = relationship("Holding", back_populates="transactions")
     person: Mapped["Person"] = relationship("Person", back_populates="transactions")
     merchant: Mapped["Merchant | None"] = relationship("Merchant")
+    counterparty: Mapped["Counterparty | None"] = relationship("Counterparty", foreign_keys=[counterparty_id])
     splits: Mapped[list["TransactionSplit"]] = relationship("TransactionSplit", back_populates="transaction", lazy="select")
 
 

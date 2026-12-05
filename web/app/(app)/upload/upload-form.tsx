@@ -85,7 +85,7 @@ export function UploadForm({ holdings }: Props) {
         const result = await api.statements.upload(file, holdingId, password || undefined);
         setState("success");
         setMessage(
-          `Imported ${result.inserted} new transactions (${result.skipped} duplicates skipped) via ${result.parser}.`
+          `Imported ${result.inserted} new transactions (${result.skipped} duplicates skipped) via ${result.parser_label ?? result.parser}.`
         );
       } else {
         const result: PPFStatementSyncResult = await api.investments.syncPpfStatement(file, password || undefined);

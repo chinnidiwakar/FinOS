@@ -28,7 +28,9 @@ from parsers.hdfc_cc_csv import HdfcCCCSVParser
 from parsers.hdfc_cc_pdf import HdfcCCPDFParser
 from parsers.hdfc_combined_statement_pdf import HdfcCombinedStatementPDFParser
 from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
+from parsers.hdfc_savings_text import HdfcSavingsTextParser
 from parsers.icici_cc_pdf import IciciCCPDFParser
+from parsers.idbi_savings_pdf import IdbiSavingsPDFParser
 from parsers.kotak_savings_pdf import KotakSavingsPDFParser
 from parsers.sbi_savings_pdf import SbiSavingsPDFParser
 from parsers.uco_savings_pdf import UcoBankSavingsPDFParser
@@ -51,11 +53,13 @@ _PARSERS: list[type[BaseParser]] = [
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,
+    HdfcSavingsTextParser,
     AxisCCXLSXParser,
     HdfcCCCSVParser,
     SbiSavingsPDFParser,
     UcoBankSavingsPDFParser,
     KotakSavingsPDFParser,
+    IdbiSavingsPDFParser,
     HdfcCombinedStatementPDFParser,
     AxisRelationshipStatementPDFParser,
 ]

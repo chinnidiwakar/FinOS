@@ -76,6 +76,13 @@ export default async function DashboardPage() {
   const assets      = summary.accounts.filter((a) => a.is_asset);
   const liabilities = summary.accounts.filter((a) => !a.is_asset);
 
+  // "Your money" net worth: gross holding valuations minus money held for others,
+  // plus money owed to you. Falls back to gross when the field is absent.
+  const grossNetWorth = parseFloat(summary.net_worth);
+  const ownNetWorth   = parseFloat(summary.net_worth_own ?? summary.net_worth);
+  const counterpartyPayable    = parseFloat(summary.counterparty_payable ?? "0");
+  const counterpartyReceivable = parseFloat(summary.counterparty_receivable ?? "0");
+
   return (
     <div className="space-y-6">
       <div>
@@ -111,9 +118,17 @@ export default async function DashboardPage() {
               <PiggyBank className="h-4 w-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
-              <p className="text-2xl font-bold">{formatINR(parseFloat(summary.net_worth))}</p>
+              <p className="text-2xl font-bold">{formatINR(ownNetWorth)}</p>
               <p className="text-xs text-muted-foreground mt-1">
-                Full breakdown →{summary.net_worth_synced_at && ` · updated ${formatRelativeTime(summary.net_worth_synced_at)}`}
+                {ownNetWorth !== grossNetWorth || counterpartyPayable !== 0 || counterpartyReceivable !== 0 ? (
+                  <>
+                    Gross {formatINR(grossNetWorth)}
+                    {counterpartyPayable !== 0 && ` · −${formatINR(counterpartyPayable)} held for others`}
+                    {counterpartyReceivable !== 0 && ` · +${formatINR(counterpartyReceivable)} owed to you`}
+                  </>
+                ) : (
+                  <>Full breakdown →{summary.net_worth_synced_at && ` · updated ${formatRelativeTime(summary.net_worth_synced_at)}`}</>
+                )}
               </p>
             </CardContent>
           </Card>

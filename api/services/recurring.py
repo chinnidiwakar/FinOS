@@ -279,6 +279,7 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.amount < 0)
+        .where(Transaction.nature.is_(None))  # "not my money" flows aren't subscriptions
         .order_by(Transaction.txn_date)
     )
     all_rows = rows.all()

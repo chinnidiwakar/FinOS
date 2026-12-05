@@ -308,7 +308,8 @@ async def _process_txn_alert(
         return "skipped", None, None, None, None, None, None
 
     account_id = await resolve_account(
-        db, parsed.account_last4, parsed.account_kind, person_id=person_id
+        db, parsed.account_last4, parsed.account_kind,
+        person_id=person_id, institution=parsed.bank,
     )
     if account_id is None:
         logger.info(
@@ -539,11 +540,14 @@ async def _process_statement_attachment(
 
     if last4 is not None:
         # last4 alone doesn't say which kind of account this is, and the two
-        # are mutually exclusive in resolve_account() — try both kinds.
+        # are mutually exclusive in resolve_account() — try both kinds.  The
+        # sender-derived bank is also required: last four digits are not
+        # globally unique across a person's accounts.
+        institution = _BANK_INSTITUTION_HINTS.get(bank)
         candidate_account_ids = [
             aid for aid in (
-                await resolve_account(db, last4, "cc", person_id=person_id),
-                await resolve_account(db, last4, "savings", person_id=person_id),
+                await resolve_account(db, last4, "cc", person_id=person_id, institution=institution),
+                await resolve_account(db, last4, "savings", person_id=person_id, institution=institution),
             )
             if aid is not None
         ]

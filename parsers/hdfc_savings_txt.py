@@ -99,10 +99,13 @@ def _find_header_idx(lines: list[str]) -> int | None:
 
 class HdfcSavingsTXTParser(BaseParser):
     account_type = "savings_account"
+    display_label = "HDFC Savings — Delimited (.txt/.csv)"
 
     @classmethod
     def detect(cls, file: Path, *, password: str | None = None) -> bool:
-        if file.suffix.lower() != ".txt":
+        # HDFC's "Delimited" download arrives as .txt, and can also land as .csv —
+        # content markers (below) keep this distinct from Axis CSV / HDFC CC CSV.
+        if file.suffix.lower() not in {".txt", ".csv"}:
             return False
         try:
             text = file.read_text(encoding="utf-8", errors="replace")[:2000].lower()
@@ -122,13 +125,52 @@ class HdfcSavingsTXTParser(BaseParser):
 
         # HDFC amounts use commas as thousands separators (e.g. "2,499.00", "1,23,456.00").
         # Without quoting, csv.DictReader treats these as extra field separators and
-        # misaligns every column after the first amount ≥ 1,000.
-        # Fix: strip digit-comma-digit patterns from data lines before CSV parsing.
-        # Safe because HDFC narrations never contain "\d,\d" patterns.
+        # misaligns every column after the first amount ≥ 1,000.  Normalize the
+        # *known numeric columns only*: a blanket digit-comma-digit replacement
+        # also removes real CSV delimiters when adjacent numeric fields are not
+        # padded, and mutates narration such as "EMI 1,000 cashback".
+        row_re = re.compile(
+            r"^\s*(?P<date>[^,]+),(?P<narration>.*?),(?P<value_date>\s*\d{2}/\d{2}/\d{2,4}\s*),"
+            r"(?P<debit>\s*[\d,]+(?:\.\d+)?\s*),(?P<credit>\s*[\d,]+(?:\.\d+)?\s*),"
+            r"(?P<reference>[^,]*),(?P<balance>\s*[\d,]+(?:\.\d+)?\s*)$"
+        )
+
         def _strip_thousands(line: str) -> str:
             return re.sub(r'(\d),(\d)', r'\1\2', line)
 
-        data_lines = [_strip_thousands(line) for line in lines[header_idx + 1:]]
+        def _normalize_data_line(line: str) -> tuple[str, str | None]:
+            match = row_re.match(line)
+            if match is None:
+                # Preserve compatibility with unusual legacy exports; normal
+                # HDFC exports take the structured path above.
+                return _strip_thousands(line), None
+            groups = match.groupdict()
+            # The narration in this re-joined line only needs to keep columns
+            # aligned for csv.DictReader — drop internal commas (e.g. "EMI 1,000
+            # cashback") so they aren't misread as delimiters. The exact text is
+            # preserved separately via raw_narration and re-applied below.
+            normalized = ",".join([
+                groups["date"],
+                groups["narration"].replace(",", ""),
+                groups["value_date"],
+                groups["debit"].replace(",", ""),
+                groups["credit"].replace(",", ""),
+                groups["reference"],
+                groups["balance"].replace(",", ""),
+            ])
+            return normalized, groups["narration"].strip()
+
+        raw_data_lines = lines[header_idx + 1:]
+        normalized_rows = [_normalize_data_line(line) for line in raw_data_lines]
+        data_lines = [line for line, _ in normalized_rows]
         reader = csv.DictReader(io.StringIO("\n".join(data_lines)), fieldnames=field_names)
 
-        return [txn for row in reader if (txn := _parse_row(row)) is not None]
+        txns: list[ParsedTxn] = []
+        for (_, raw_narration), row in zip(normalized_rows, reader):
+            txn = _parse_row(row)
+            if txn is None:
+                continue
+            if raw_narration is not None:
+                txn.description_raw = raw_narration
+            txns.append(txn)
+        return txns

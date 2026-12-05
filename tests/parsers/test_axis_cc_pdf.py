@@ -52,6 +52,14 @@ class TestExtractTxns:
         txns = _extract_txns_from_text(text)
         assert len(txns) == 1
         assert txns[0].amount > 0
+        assert txns[0].extra["txn_type"].value == "cc_payment"
+
+    def test_refund_credit_is_not_a_card_payment(self):
+        text = self._header + "\n01/06/2026 AMAZON REFUND 2554.20 Cr"
+        txns = _extract_txns_from_text(text)
+        assert len(txns) == 1
+        assert txns[0].amount > 0
+        assert txns[0].extra["txn_type"].value == "refund"
 
     def test_end_marker_stops_parse(self):
         text = (

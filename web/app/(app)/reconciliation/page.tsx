@@ -196,6 +196,7 @@ export default async function ReconciliationPage({
   const netSavings  = summary ? parseFloat(summary.net_savings) : 0;
   const investments = summary ? parseFloat(summary.investment_outflow) : 0;
   const ccPayment   = summary ? parseFloat(summary.cc_payment_outflow) : 0;
+  const counterpartyNet = summary ? parseFloat(summary.counterparty_net ?? "0") : 0;
   const expected    = summary ? parseFloat(summary.expected_delta_cash) : 0;
   const actual      = summary?.actual_delta_cash != null ? parseFloat(summary.actual_delta_cash) : null;
 
@@ -285,6 +286,10 @@ export default async function ReconciliationPage({
                 note="SIPs, stock purchases — leave bank accounts but aren't 'spend'" />
               <BridgeRow label="CC payment outflow" value={-ccPayment} indent
                 note="Bank debit when paying CC bill — card-side ack leg excluded" />
+              {counterpartyNet !== 0 && (
+                <BridgeRow label="Not-my-money flows" value={counterpartyNet} indent
+                  note="Money held for / owed to others moving through your accounts — not income or spend" />
+              )}
               <BridgeRow label="Expected Δ cash" value={expected} total
                 positive={expected >= 0}
                 note="What your bank balances should have changed by" />

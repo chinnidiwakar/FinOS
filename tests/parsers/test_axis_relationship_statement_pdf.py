@@ -76,6 +76,21 @@ class TestExtractTransactions:
         txns = _extract_transactions(_LINES)
         assert all("Page 3 of 7" not in t.description_raw for t in txns)
 
+    def test_repeated_page_header_not_added_to_prior_transaction(self):
+        lines = [
+            "Statement for account no. X for the period from 01-05-2026 to 31-05-2026",
+            "Date Transaction details Chq no. Withdrawal Deposits Balance",
+            "01-05-2026 COFFEE SHOP 100.00 0.00 900.00",
+            "Page 2 of 2",
+            "Statement for account no. X for the period from 01-05-2026 to 31-05-2026",
+            "Date Transaction details Chq no. Withdrawal Deposits Balance",
+            "Opening Balance 1,000.00",
+            "02-05-2026 SALARY 0.00 100.00 1000.00",
+            "Closing Balance 1000.00",
+        ]
+        txns = _extract_transactions(lines)
+        assert txns[0].description_raw == "COFFEE SHOP"
+
     def test_stops_at_closing_balance(self):
         # "Total 800.00 500.00" and the Deposit(s) section after "Closing
         # Balance" must not be mistaken for more savings transactions.

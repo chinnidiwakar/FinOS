@@ -8,6 +8,7 @@ from decimal import Decimal
 from api.repos.holdings import ACCOUNT_TYPES, get_latest_valuations, holding_to_read
 from api.schemas.dashboard import DashboardSummary, MonthlySpend
 from api.schemas.transactions import TransactionRead
+from api.services.counterparty import total_balances
 from fastapi import APIRouter
 
 router = APIRouter()
@@ -45,6 +46,7 @@ async def get_summary(db: DB, person_id: PersonID):
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED_FROM_SPEND))
+        .where(Transaction.nature.is_(None))
         .group_by(text("month"))
         .order_by(text("month DESC"))
         .limit(12)
@@ -106,9 +108,12 @@ async def get_summary(db: DB, person_id: PersonID):
         snap = all_snapshots.get(h.id)
         if snap is None:
             continue
-        if net_worth_as_of is None or snap.as_of_date > net_worth_as_of:
+        # The composite is only as current as its stalest included component.
+        # Using the newest date makes a freshly priced stock hide a month-old
+        # bank balance behind an apparently current portfolio timestamp.
+        if net_worth_as_of is None or snap.as_of_date < net_worth_as_of:
             net_worth_as_of = snap.as_of_date
-        if net_worth_synced_at is None or snap.synced_at > net_worth_synced_at:
+        if net_worth_synced_at is None or snap.synced_at < net_worth_synced_at:
             net_worth_synced_at = snap.synced_at
         if h.is_asset:
             total_assets += snap.value
@@ -117,12 +122,25 @@ async def get_summary(db: DB, person_id: PersonID):
         else:
             total_liabilities += snap.value
 
+    # "Not my money": money I'm holding for others / owed by others adjusts the
+    # gross valuation-based net worth so it doesn't wobble when someone else's
+    # money is parked in my accounts. Derived, not stored — see services/counterparty.py.
+    # Use all known transactions (not net_worth_as_of) because the gross figure is a
+    # mix of each holding's *latest* valuation; cutting the adjustment at the stalest
+    # date would under/over-count it.
+    counterparty_receivable, counterparty_payable = await total_balances(db, person_id)
+    net_worth_gross = total_assets - total_liabilities
+
     return DashboardSummary(
         monthly_spend=monthly_spend,
         recent_transactions=[TransactionRead.model_validate(t) for t in recent],
         total_transactions=total,
         accounts=account_reads,
-        net_worth=total_assets - total_liabilities,
+        net_worth=net_worth_gross,
+        net_worth_gross=net_worth_gross,
+        net_worth_own=net_worth_gross - counterparty_payable + counterparty_receivable,
+        counterparty_receivable=counterparty_receivable,
+        counterparty_payable=counterparty_payable,
         total_investments=total_investments,
         net_worth_as_of=str(net_worth_as_of) if net_worth_as_of else None,
         net_worth_synced_at=net_worth_synced_at.isoformat() if net_worth_synced_at else None,

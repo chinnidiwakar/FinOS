@@ -106,6 +106,21 @@ export function buildApi(options?: { sessionCookie?: string }) {
           method: "PATCH",
           body: JSON.stringify({ notes }),
         }),
+      updateNature: (id: string, body: { nature: string | null; counterparty_id?: string | null; counterparty_name?: string | null }) =>
+        f<Transaction>(`/transactions/${id}/nature`, {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        }),
+    },
+    counterparties: {
+      list: () => f<Counterparty[]>("/counterparties"),
+      create: (body: { name: string; relationship?: string | null }) =>
+        f<Counterparty>("/counterparties", { method: "POST", body: JSON.stringify(body) }),
+      update: (id: string, body: { name?: string; relationship?: string | null }) =>
+        f<Counterparty>(`/counterparties/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+      remove: (id: string) =>
+        fetch(`${baseUrl}/counterparties/${id}`, { method: "DELETE" })
+          .then(res => { if (!res.ok && res.status !== 204) throw new Error(`${res.status}`); }),
     },
     dashboard: {
       summary: () => f<DashboardSummary>("/dashboard/summary"),
@@ -490,6 +505,8 @@ export interface Transaction {
   category: string | null;
   user_category: string | null;
   notes: string | null;
+  nature: string | null;
+  counterparty_id: string | null;
   account_id: string;
   source: string;
   confidence: string;
@@ -505,6 +522,19 @@ export interface PaginatedTransactions {
   page_size: number;
 }
 
+export type MoneyNature =
+  | "lending" | "reimbursement" | "custody" | "borrowing" | "pass_through";
+
+export interface Counterparty {
+  id: string;
+  name: string;
+  relationship: string | null;
+  owed_to_you: string;   // they owe me
+  held_by_you: string;   // I hold for them
+  txn_count: number;
+  last_txn_date: string | null;
+}
+
 export interface MonthlySpend {
   month: string;
   total: string;   // spend (absolute value)
@@ -518,6 +548,10 @@ export interface DashboardSummary {
   total_transactions: number;
   accounts: Holding[];
   net_worth: string;
+  net_worth_gross: string | null;
+  net_worth_own: string | null;
+  counterparty_receivable: string;
+  counterparty_payable: string;
   total_investments: string;
   net_worth_as_of: string | null;
   net_worth_synced_at: string | null;
@@ -526,6 +560,7 @@ export interface DashboardSummary {
 export interface UploadResult {
   filename: string;
   parser: string;
+  parser_label: string | null;
   inserted: number;
   skipped: number;
 }
@@ -533,6 +568,7 @@ export interface UploadResult {
 export interface NetWorthPoint {
   date: string;
   net_worth: number;
+  net_worth_own: number | null;
   total_assets: number;
   total_liabilities: number;
 }
@@ -808,6 +844,7 @@ export interface ReconciliationSummary {
   net_savings: string;
   investment_outflow: string;
   cc_payment_outflow: string;
+  counterparty_net: string;
   expected_delta_cash: string;
   actual_delta_cash: string | null;
   is_partial: boolean;

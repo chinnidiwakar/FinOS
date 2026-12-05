@@ -82,6 +82,7 @@ async def get_spend_summary(
             )
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= date_start)
             .where(Transaction.txn_date <= date_end)
             .where(Transaction.amount < 0)
@@ -99,6 +100,7 @@ async def get_spend_summary(
             )
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= date_start)
             .where(Transaction.txn_date <= date_end)
             .where(Transaction.amount > 0)
@@ -135,6 +137,7 @@ async def get_spend_summary(
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.amount < 0)
@@ -152,6 +155,7 @@ async def get_spend_summary(
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= prev_start)
         .where(Transaction.txn_date <= prev_end)
         .where(Transaction.amount < 0)
@@ -168,6 +172,7 @@ async def get_spend_summary(
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.amount < 0)
@@ -190,6 +195,7 @@ async def get_spend_summary(
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
     )
@@ -228,7 +234,9 @@ async def get_cashflow(
     """
     start, end = _month_bounds(month)
 
-    # All outflows grouped by txn_type (no exclusions — that's the point)
+    # All outflows grouped by txn_type (no exclusions — that's the point).
+    # Counterparty ("not my money") rows are dropped regardless: they are neither
+    # my outflow nor income. See Transaction.nature.
     out_q = await db.execute(
         select(
             Transaction.txn_type.label("txn_type"),
@@ -236,6 +244,7 @@ async def get_cashflow(
             func.count().label("txn_count"),
         )
         .where(Transaction.person_id == person_id)
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.amount < 0)
@@ -272,6 +281,7 @@ async def get_cashflow(
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.amount > 0)
     )
     total_in = in_q.scalar_one()
@@ -339,6 +349,7 @@ async def get_breakdown(
         select(Transaction)
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.amount < 0)
@@ -356,6 +367,7 @@ async def get_breakdown(
             )
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= start)
             .where(Transaction.txn_date <= end)
             .where(Transaction.amount < 0)
@@ -372,6 +384,7 @@ async def get_breakdown(
         select(Transaction.description_raw, Transaction.amount)
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.amount < 0)
@@ -451,19 +464,20 @@ async def get_spend_transactions(
         if txn_type_filter == "expense":
             # The "Expenses" bucket is everything that isn't excluded — must
             # match the cashflow bucket (standard + loan_payment + refund).
-            q = q.where(Transaction.txn_type.notin_(_EXCLUDED))
+            q = q.where(Transaction.txn_type.notin_(_EXCLUDED)).where(Transaction.nature.is_(None))
         else:
             try:
                 filtered_type = TxnType(txn_type_filter)
             except ValueError:
                 filtered_type = None
             if filtered_type:
-                q = q.where(Transaction.txn_type == filtered_type)
+                q = q.where(Transaction.txn_type == filtered_type).where(Transaction.nature.is_(None))
     else:
         q = (
             select(Transaction)
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= start)
             .where(Transaction.txn_date <= end)
         )

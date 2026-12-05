@@ -36,6 +36,9 @@ class ReconciliationSummary(BaseModel):
     net_savings: Decimal
     investment_outflow: Decimal
     cc_payment_outflow: Decimal
+    # Signed sum of "not my money" counterparty rows in the period — cash in/out
+    # that is neither income nor spend but still moves the account balances.
+    counterparty_net: Decimal = Decimal(0)
     expected_delta_cash: Decimal
     actual_delta_cash: Decimal | None
     is_partial: bool  # True if any account's opening/closing balance isn't "verified"

@@ -40,6 +40,7 @@ from parsers.reference import extract_reference_value
 _DATE_FMT = "%d/%m/%Y"
 _SUMMARY_DATE_FMTS = ["%B %d, %Y", "%d %B, %Y", "%d %B %Y"]
 _ICICI_MARKERS = {"icici bank", "credit card"}
+_PAYMENT_KEYWORDS = ("payment", "pymt", "bppy", "card payment")
 
 _TXN_RE = re.compile(
     r"^(\d{2}/\d{2}/\d{4})\s+"   # date
@@ -107,9 +108,14 @@ def _extract_txns_from_text(text: str) -> list[ParsedTxn]:
         desc = desc.strip()
         is_credit = bool(cr_flag)
         signed = amount if is_credit else -amount
-        # payment/refund rows are credits
+        # A CR row is not necessarily a card payment: merchant refunds and
+        # reversals are credits too, and must not be allowed to settle a bill.
         from api.models.transactions import TxnType
-        txn_type = TxnType.cc_payment if is_credit else TxnType.standard
+        txn_type = (
+            TxnType.cc_payment
+            if is_credit and any(k in desc.lower() for k in _PAYMENT_KEYWORDS)
+            else TxnType.refund if is_credit else TxnType.standard
+        )
         ref = extract_reference_value(desc.replace("\n", ""))
         txns.append(ParsedTxn(
             txn_date=txn_date,

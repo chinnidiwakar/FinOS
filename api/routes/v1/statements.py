@@ -66,9 +66,14 @@ async def upload_statement(
                 )
             raise HTTPException(
                 status_code=422,
-                detail=f"No parser matched '{file.filename}'. Supported: Axis PDF/CSV, HDFC TXT, Axis CC XLSX, HDFC CC CSV, SBI PDF.",
+                detail=(
+                    f"No parser matched '{file.filename}'. Supported: Axis PDF/CSV, "
+                    "HDFC Savings TXT (Delimited or Text), Axis CC XLSX, HDFC CC CSV, SBI PDF, "
+                    "UCO/Kotak/IDBI PDF."
+                ),
             )
         parser_name = type(parser).__name__
+        parser_label = type(parser).display_label
 
         try:
             inserted, skipped = await ingest_statement_file(
@@ -85,6 +90,7 @@ async def upload_statement(
     return UploadResult(
         filename=file.filename or "",
         parser=parser_name,
+        parser_label=parser_label,
         inserted=inserted,
         skipped=skipped,
     )

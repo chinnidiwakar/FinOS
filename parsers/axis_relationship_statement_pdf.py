@@ -46,6 +46,11 @@ _DETECT_MARKERS = ("relationship statement for the period", "statement for accou
 _SECTION_START = "statement for account no."
 _SECTION_END = "closing balance"
 _PAGE_FOOTER_RE = re.compile(r"^page \d+ of \d+$", re.IGNORECASE)
+_PAGE_HEADER_RE = re.compile(
+    r"^(?:date\s+transaction details\s+chq\.?\s*no\.?\s+withdrawal\s+deposits\s+balance|"
+    r"opening balance\b|scheme name:)",
+    re.IGNORECASE,
+)
 
 _TXN_LINE_RE = re.compile(
     r"^(\d{2}-\d{2}-\d{4})\s+"   # txn date
@@ -123,6 +128,11 @@ def _extract_transactions(lines: list[str]) -> list[ParsedTxn]:
             in_section = False
             continue
         if not stripped or _PAGE_FOOTER_RE.match(stripped):
+            continue
+        # The relationship statement repeats its table header and opening
+        # balance on each page.  They are not narration continuations for the
+        # row before the page break.
+        if _PAGE_HEADER_RE.match(stripped):
             continue
 
         m = _TXN_LINE_RE.match(stripped)

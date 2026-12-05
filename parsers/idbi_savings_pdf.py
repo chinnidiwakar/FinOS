@@ -22,7 +22,7 @@ _TXN_LINE_RE = re.compile(
     r"(.+?)\s+"
     r"([\d,]+\.\d{2})\s+"
     r"([\d,]+\.\d{2})\s+"
-    r"([\d,]+\.\d{2})\s*(?:Cr|Dr)?\s*$",
+    r"([\d,]+\.\d{2})\s*(Cr|Dr)?\s*$",
     re.I,
 )
 _CLOSING_RE = re.compile(
@@ -41,6 +41,11 @@ def _parse_date(s: str) -> date | None:
         return datetime.strptime(s.strip(), "%d-%m-%Y").date()
     except ValueError:
         return None
+
+
+def _signed_balance(amount: Decimal, marker: str | None) -> Decimal:
+    """IDBI marks overdraft balances with ``Dr`` rather than a minus sign."""
+    return -amount if (marker or "").lower() == "dr" else amount
 
 
 def _extract_txns_from_lines(lines: list[str]) -> list[ParsedTxn]:
@@ -92,7 +97,7 @@ def _extract_txns_from_lines(lines: list[str]) -> list[ParsedTxn]:
             try:
                 w = _dec(m.group(3))
                 d = _dec(m.group(4))
-                bal = _dec(m.group(5))
+                bal = _signed_balance(_dec(m.group(5)), m.group(6))
             except InvalidOperation:
                 current = None
                 continue
@@ -145,5 +150,5 @@ class IdbiSavingsPDFParser(BaseParser):
                 if m:
                     dt = _parse_date(m.group(1))
                     if dt:
-                        return _dec(m.group(2)), dt
+                        return _signed_balance(_dec(m.group(2)), m.group(3)), dt
         return None

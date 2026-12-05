@@ -112,7 +112,8 @@ async def check_analytics_exclusions(conn, r: Result) -> None:
         )
 
     # Verify v_monthly_summary totals match sums using the same filter as the view
-    # (NOT IN 'transfer', 'cc_payment'). Use IS NOT DISTINCT FROM for NULL-safe category join.
+    # (NOT IN 'transfer', 'cc_payment', and excluding "not my money" nature rows).
+    # Use IS NOT DISTINCT FROM for NULL-safe category join.
     # Note: the view does NOT exclude 'investment' — only transfer + cc_payment are excluded.
     leaking = await _count(conn, """
         SELECT COUNT(*) FROM (
@@ -126,6 +127,7 @@ async def check_analytics_exclusions(conn, r: Result) -> None:
                 AND date_trunc('month', t.txn_date)::date = ms.month
                 AND COALESCE(t.user_category, t.category) IS NOT DISTINCT FROM ms.category
                 AND t.txn_type NOT IN ('transfer', 'cc_payment')
+                AND t.nature IS NULL
             GROUP BY ms.person_id, ms.month, ms.category, ms.total_amount
             HAVING ABS(ms.total_amount - COALESCE(SUM(t.amount), 0)) > 0.01
         ) x

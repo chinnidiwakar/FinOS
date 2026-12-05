@@ -34,8 +34,7 @@ from parsers.base import BaseParser, ParsedTxn, StatementSummary
 from parsers.reference import extract_reference_value
 
 _DATE_FMT_SLASH = "%d/%m/%Y"
-_AXIS_MARKERS = {"credit card statement"}
-_AXIS_EXCLUDE = {"hdfc bank", "icici bank"}  # other banks whose PDFs also say "credit card statement"
+_AXIS_MARKERS = {"axis bank", "credit card statement"}
 _TXN_DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(.+?)\s+([\d,]+\.\d{2})\s+(Dr|Cr)\s*$", re.IGNORECASE)
 _END_MARKER = "**** end of statement ****"
 
@@ -48,6 +47,7 @@ _SUMMARY_RE = re.compile(
     r"(\d{2}/\d{2}/\d{4})",         # due date
 )
 _CARD_RE = re.compile(r"(\d{6})\*+(\d{4})")
+_PAYMENT_KEYWORDS = ("payment", "pymt", "bppy", "card payment")
 
 
 def _parse_date(s: str) -> date | None:
@@ -91,7 +91,14 @@ def _extract_txns_from_text(text: str) -> list[ParsedTxn]:
         is_credit = dr_cr.lower() == "cr"
         signed = amount if is_credit else -amount
         from api.models.transactions import TxnType
-        txn_type = TxnType.cc_payment if is_credit else TxnType.standard
+        # A credit can be a card payment or a merchant refund.  Only the
+        # former may settle a bill; treating every Cr row as a payment lets a
+        # refund incorrectly close an outstanding statement.
+        txn_type = (
+            TxnType.cc_payment
+            if is_credit and any(k in desc.lower() for k in _PAYMENT_KEYWORDS)
+            else TxnType.refund if is_credit else TxnType.standard
+        )
         ref = extract_reference_value(desc.replace("\n", ""))
         txns.append(ParsedTxn(
             txn_date=txn_date,
@@ -150,10 +157,7 @@ class AxisCCPDFParser(BaseParser):
                 if not pdf.pages:
                     return False
                 text = (pdf.pages[0].extract_text() or "").lower()
-                return (
-                    any(m in text for m in _AXIS_MARKERS)
-                    and not any(ex in text for ex in _AXIS_EXCLUDE)
-                )
+                return all(m in text for m in _AXIS_MARKERS)
         except Exception:
             return False
 

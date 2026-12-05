@@ -20,6 +20,8 @@ class TransactionRead(BaseModel):
     category: str | None
     user_category: str | None
     notes: str | None
+    nature: str | None
+    counterparty_id: UUID | None
     account_id: UUID
     source: str
     confidence: str
@@ -43,6 +45,18 @@ class CategoryUpdate(BaseModel):
 
 class NoteUpdate(BaseModel):
     notes: str | None
+
+
+class NatureUpdate(BaseModel):
+    """Tag a transaction as "not my money" (or clear it).
+
+    Either pass a counterparty_id for an existing person, or counterparty_name to
+    resolve/create one by name. nature=None clears the classification.
+    """
+
+    nature: str | None = None
+    counterparty_id: UUID | None = None
+    counterparty_name: str | None = None
 
 
 # Maps user-facing category names → txn_type values that should be auto-set.
@@ -85,5 +99,8 @@ def resolve_txn_type(category: str | None, current: TxnType) -> TxnType:
 class UploadResult(BaseModel):
     filename: str
     parser: str
+    # Human-friendly parser label ("HDFC Savings — Delimited (.txt/.csv)");
+    # None when the parser has no display_label (client falls back to `parser`).
+    parser_label: str | None = None
     inserted: int
     skipped: int

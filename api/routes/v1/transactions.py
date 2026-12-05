@@ -9,8 +9,11 @@ from sqlalchemy import and_, func, select
 
 from api.core.deps import DB, PersonID
 from api.models.holdings import Holding
-from api.models.transactions import Transaction, TxnType
-from api.schemas.transactions import CategoryUpdate, NoteUpdate, PaginatedTransactions, TransactionRead, resolve_txn_type
+from api.models.transactions import NATURE_CATEGORY_LABELS, Transaction, TxnType, VALID_NATURES, MoneyNature
+from api.schemas.transactions import (
+    CategoryUpdate, NatureUpdate, NoteUpdate, PaginatedTransactions, TransactionRead, resolve_txn_type,
+)
+from api.services.counterparty import find_or_create_counterparty
 
 router = APIRouter()
 
@@ -20,6 +23,10 @@ router = APIRouter()
 # ledger read as if money arrived twice. The underlying row is untouched (the
 # card's balance still derives from it elsewhere) — this only hides it here.
 _HIDE_CC_PAYMENT_ACK = and_(Transaction.txn_type == TxnType.cc_payment, Transaction.amount > 0)
+
+# Labels update_nature writes into user_category — tracked so clearing the nature
+# can remove the label it added without clobbering a real user-chosen category.
+_NATURE_LABELS = frozenset(v for v in NATURE_CATEGORY_LABELS.values())
 
 
 @router.get("", response_model=PaginatedTransactions)
@@ -44,7 +51,7 @@ async def get_transactions(
         .where(Transaction.person_id == person_id)
         .where(~_HIDE_CC_PAYMENT_ACK)
     )
-    if txn_id:
+    if isinstance(txn_id, UUID):
         base = base.where(Transaction.id == txn_id)
     if account_id:
         base = base.where(Transaction.account_id == account_id)
@@ -100,8 +107,8 @@ async def export_csv(
         .where(Transaction.person_id == person_id)
         .where(~_HIDE_CC_PAYMENT_ACK)
     )
-    if txn_id:
-        base = base.where(Transaction.id == txn_id)
+    if isinstance(txn_id, UUID):
+        q = q.where(Transaction.id == txn_id)
     if account_id:
         q = q.where(Transaction.account_id == account_id)
     if from_date:
@@ -153,10 +160,66 @@ async def update_category(txn_id: UUID, body: CategoryUpdate, db: DB, person_id:
         raise HTTPException(status_code=404, detail="Transaction not found")
     txn.user_category = body.user_category
     txn.needs_review = False  # user has confirmed — clear the flag
+    # Assigning a real category means "this is my money" — drop any "not my money"
+    # tagging so the row counts as spend/income again (mirrors the UI picker).
+    txn.nature = None
+    txn.counterparty_id = None
     # Re-derive txn_type from the (now user-set) effective category. Resets a
     # stale Transfer/CC/Investment type back to standard when the user moves a
     # txn to a real spend category, so it stops being excluded from analytics.
     txn.txn_type = resolve_txn_type(body.user_category, txn.txn_type)
+    await db.commit()
+    await db.refresh(txn)
+    return txn
+
+
+@router.patch("/{txn_id}/nature", response_model=TransactionRead)
+async def update_nature(txn_id: UUID, body: NatureUpdate, db: DB, person_id: PersonID):
+    """Tag/untag a transaction as "not my money" (a counterparty flow).
+
+    Setting a nature drops the row out of income/expense analytics and moves its
+    amount into the counterparty's derived balance / your adjusted net worth, so a
+    friend's card spend + payback, or a deposit you're only holding, never shows up
+    as your income or expense. Clearing the nature restores normal classification.
+    """
+    result = await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )
+    txn = result.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if body.nature is None:
+        txn.nature = None
+        txn.counterparty_id = None
+        # Drop the auto-applied nature label so a restored row doesn't keep
+        # showing "Held for Others"/"Reimbursement" as its category.
+        if txn.user_category in _NATURE_LABELS:
+            txn.user_category = None
+        txn.txn_type = resolve_txn_type(txn.user_category or txn.category, txn.txn_type)
+    else:
+        if body.nature not in VALID_NATURES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"nature must be one of {sorted(VALID_NATURES)}",
+            )
+        try:
+            cp = await find_or_create_counterparty(
+                db, person_id,
+                counterparty_id=body.counterparty_id,
+                name=body.counterparty_name,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=404 if "not found" in str(e) else 422, detail=str(e))
+        txn.nature = body.nature
+        txn.counterparty_id = cp.id if cp else None
+        # A counterparty flow is never spend/income; force standard so analytics
+        # exclude it even if ingest had guessed transfer/cc_payment/investment.
+        txn.txn_type = TxnType.standard
+        txn.needs_review = False
+        if not (txn.user_category or txn.category):
+            txn.user_category = NATURE_CATEGORY_LABELS[MoneyNature(body.nature)]
+
     await db.commit()
     await db.refresh(txn)
     return txn

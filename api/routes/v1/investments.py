@@ -229,6 +229,7 @@ async def get_portfolio(db: DB, person_id: PersonID):
 class NetWorthPoint(BaseModel):
     date: str
     net_worth: float
+    net_worth_own: float | None = None
     total_assets: float
     total_liabilities: float
 
@@ -273,8 +274,17 @@ async def get_net_worth_history(db: DB, person_id: PersonID):
             SELECT
                 as_of_date::text                                                          AS date,
                 SUM(CASE WHEN is_asset THEN COALESCE(value, 0) ELSE 0 END)                AS assets,
-                SUM(CASE WHEN NOT is_asset THEN COALESCE(value, 0) ELSE 0 END)             AS liabilities,
-                SUM(CASE WHEN is_asset THEN COALESCE(value, 0) ELSE -COALESCE(value, 0) END) AS net_worth
+                SUM(CASE WHEN NOT is_asset THEN COALESCE(value, 0) ELSE 0 END)            AS liabilities,
+                SUM(CASE WHEN is_asset THEN COALESCE(value, 0) ELSE -COALESCE(value, 0) END) AS net_worth,
+                -- "not my money" as of this date: Σ amount over counterparty rows.
+                -- own = gross − Σ, since held-for-others (+) and owed-to-me (−) both
+                -- reduce/increase by exactly the signed transaction amount.
+                COALESCE((
+                    SELECT SUM(t.amount) FROM transactions t
+                    WHERE t.person_id = :pid
+                      AND t.nature IS NOT NULL
+                      AND t.txn_date <= as_of_date
+                ), 0) AS counterparty_net
             FROM filled
             GROUP BY as_of_date
             ORDER BY as_of_date
@@ -285,6 +295,7 @@ async def get_net_worth_history(db: DB, person_id: PersonID):
         NetWorthPoint(
             date=r.date,
             net_worth=float(r.net_worth or 0),
+            net_worth_own=float((r.net_worth or 0) - (r.counterparty_net or 0)),
             total_assets=float(r.assets or 0),
             total_liabilities=float(r.liabilities or 0),
         )

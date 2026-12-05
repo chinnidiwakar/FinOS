@@ -20,9 +20,16 @@ class DashboardSummary(BaseModel):
     # types), not just `accounts` (which stays ACCOUNT_TYPES-only for the
     # per-account list rendering).
     net_worth: Decimal
+    # Gross net worth (sum of holding valuations) vs. "your own" net worth with
+    # counterparty money adjusted out: own = gross − held_for_others + owed_to_you.
+    # net_worth_own is the headline; net_worth is kept equal to gross for compat.
+    net_worth_gross: Decimal | None = None
+    net_worth_own: Decimal | None = None
+    counterparty_receivable: Decimal = Decimal(0)  # others owe me
+    counterparty_payable: Decimal = Decimal(0)     # I hold for others
     total_investments: Decimal
-    # Most recent valuation date among all holdings feeding net_worth — lets
-    # the UI flag the figure as stale if nothing has synced in a while.
+    # Oldest valuation date among holdings feeding net_worth — the composite
+    # cannot be fresher than its stalest included component.
     net_worth_as_of: str | None = None
     # Real sync timestamp (vs. net_worth_as_of's trading-day date) — for the
     # relative-time "Updated Xh ago" freshness label. Additive.

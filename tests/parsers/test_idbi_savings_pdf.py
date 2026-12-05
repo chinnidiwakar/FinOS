@@ -32,3 +32,13 @@ def test_idbi_extracts_debits_credits_wrapped_narrations_and_refs():
     assert txns[2].amount == Decimal("-50000.00")
     assert txns[2].description_raw.endswith("DIWAKAR")
     assert txns[2].reference == "632356370485"
+
+
+def test_idbi_preserves_dr_overdraft_balance_sign():
+    txns = _extract_txns_from_lines([
+        "Date Particulars Chq. no Withdrawals Deposits Balance",
+        "01-10-2026 ATM WITHDRAWAL 100.00 0.00 100.00 Dr",
+        "Balance as on 01-10-2026 INR 100.00 Dr",
+    ])
+    assert len(txns) == 1
+    assert txns[0].balance == Decimal("-100.00")

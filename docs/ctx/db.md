@@ -26,6 +26,16 @@
 | `user_category` | Sacred — set by user, never auto-overwrite |
 | `txn_time` | Time-of-day, when known — sms/email carry one, statements never do (date-only). Set once at insert via `matcher.Candidate.txn_time`, never overwritten by a later statement merge. Used as a sort tiebreak alongside `txn_date` |
 | `notes` | Freeform user-editable note ("why was this payment made") — `PATCH /transactions/{id}/notes` |
+| `nature` | "Not my money" classification (`lending`/`reimbursement`/`custody`/`borrowing`/`pass_through`). NULL = ordinary income/expense. Non-null rows are excluded from spend/income AND adjusted out of net worth. Set via `PATCH /transactions/{id}/nature` |
+| `counterparty_id` | FK → `counterparties.id` (NULL = unnamed). Names live once in `counterparties`; balances are derived by SUM over that person's transactions — see `api/services/counterparty.py` |
+
+## Counterparty money ("not my money")
+- `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
+- Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);
+  `custody`/`borrowing`/`pass_through` are payable (`held_by_you = Σ(+amount)`).
+- `your_net_worth = gross_net_worth − total_payable + total_receivable` (dashboard +
+  net-worth history), so other people's money never inflates your wealth while it sits.
+- Analytics must always exclude `Transaction.nature IS NOT NULL` (views updated in 0028).
 
 ## Analytical views (read-only, don't modify)
 `v_net_worth_daily`, `v_recurring_detected`, `v_monthly_spend`, `v_category_summary`, `v_holdings_summary`

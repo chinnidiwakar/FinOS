@@ -2,6 +2,7 @@
 from api.models.audit import AuditEvent
 from api.models.bill_digest import BillDigest
 from api.models.connections import Connection
+from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
 from api.models.mcp_oauth import McpOAuthClient, McpOAuthGrant
 from api.models.persons import Person
@@ -14,6 +15,7 @@ __all__ = [
     "BillDigest",
     "CategoryRule",
     "Connection",
+    "Counterparty",
     "Holding",
     "HoldingFlow",
     "HoldingValuation",

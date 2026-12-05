@@ -3,6 +3,7 @@ from api.routes.v1 import (
     auth, categories, persons, holdings, transactions,
     statements, dashboard, spend, sync, investments, ingest, connections,
     statement_secrets, bills, recurring, reconciliation, connectors, mcp,
+    counterparties,
 )
 
 router = APIRouter(prefix="/v1")
@@ -10,6 +11,7 @@ router.include_router(auth.router,              prefix="/auth",               ta
 router.include_router(persons.router,           prefix="/persons",            tags=["persons"])
 router.include_router(holdings.router,          prefix="/holdings",           tags=["holdings"])
 router.include_router(transactions.router,      prefix="/transactions",       tags=["transactions"])
+router.include_router(counterparties.router,    prefix="/counterparties",     tags=["counterparties"])
 router.include_router(statements.router,        prefix="/statements",         tags=["statements"])
 router.include_router(dashboard.router,         prefix="/dashboard",          tags=["dashboard"])
 router.include_router(categories.router,        prefix="/categories",         tags=["categories"])

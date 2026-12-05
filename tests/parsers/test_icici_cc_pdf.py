@@ -44,6 +44,13 @@ class TestExtractTxns:
         txns = _extract_txns_from_text(text)
         assert len(txns) == 1
         assert txns[0].amount > 0
+        assert txns[0].extra["txn_type"].value == "refund"
+
+    def test_payment_credit_is_card_payment(self):
+        text = "04/06/2026 1 PAYMENT RECEIVED THANK YOU 100 930.00 CR"
+        txns = _extract_txns_from_text(text)
+        assert len(txns) == 1
+        assert txns[0].extra["txn_type"].value == "cc_payment"
 
     def test_debit_row_negative(self):
         text = "04/06/2026 1 SWIGGY ORDER 100 250.00"

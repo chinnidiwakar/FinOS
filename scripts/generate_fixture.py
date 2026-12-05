@@ -24,11 +24,13 @@ from parsers.axis_savings_csv import AxisSavingsCSVParser
 from parsers.base import BaseParser
 from parsers.hdfc_cc_csv import HdfcCCCSVParser
 from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
+from parsers.hdfc_savings_text import HdfcSavingsTextParser
 
 _PARSERS: list[type[BaseParser]] = [
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,
+    HdfcSavingsTextParser,
     AxisCCXLSXParser,
     HdfcCCCSVParser,
 ]

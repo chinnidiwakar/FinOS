@@ -54,11 +54,23 @@ async def get_reconciliation_summary(
     )
 
     income_spend_rows = (
-        await db.execute(base.where(Transaction.txn_type.notin_(_EXCLUDED)))
+        await db.execute(
+            base.where(Transaction.txn_type.notin_(_EXCLUDED)).where(Transaction.nature.is_(None))
+        )
     ).scalars().all()
     income = sum((t.amount for t in income_spend_rows if t.amount > 0), Decimal(0))
     spend = -sum((t.amount for t in income_spend_rows if t.amount < 0), Decimal(0))
     net_savings = income - spend
+
+    # "Not my money" flows still move cash between the real accounts, so they must
+    # enter the expected-delta bridge or they'd surface as residual. counterparty_net
+    # is the signed sum of every counterparty row in the period: a deposit I'm only
+    # holding (+) is offset by the payable it creates in net worth, but on the cash
+    # bridge it simply adds to expected Δcash.
+    counterparty_rows = (
+        await db.execute(base.where(Transaction.nature.isnot(None)))
+    ).scalars().all()
+    counterparty_net = sum((t.amount for t in counterparty_rows), Decimal(0))
 
     investment_rows = (
         await db.execute(base.where(Transaction.txn_type == TxnType.investment))
@@ -73,7 +85,7 @@ async def get_reconciliation_summary(
     ).scalars().all()
     cc_payment_outflow = -sum((t.amount for t in cc_rows if t.amount < 0), Decimal(0))
 
-    expected_delta_cash = net_savings - investment_outflow - cc_payment_outflow
+    expected_delta_cash = net_savings - investment_outflow - cc_payment_outflow + counterparty_net
 
     # ── Per-account real balance change (excludes credit_card — a liability,
     # not cash) ────────────────────────────────────────────────────────────────
@@ -167,6 +179,7 @@ async def get_reconciliation_summary(
         net_savings=net_savings,
         investment_outflow=investment_outflow,
         cc_payment_outflow=cc_payment_outflow,
+        counterparty_net=counterparty_net,
         expected_delta_cash=expected_delta_cash,
         actual_delta_cash=None if is_partial else actual_delta_cash,
         is_partial=is_partial,

@@ -70,13 +70,15 @@ export default async function TransactionsPage({
   };
   let holdings: Awaited<ReturnType<typeof api.holdings.list>> = [];
   let usedCategories: string[] = [];
+  let counterparties: { id: string; name: string }[] = [];
 
   const api = await getServerApi();
   try {
-    [data, holdings, usedCategories] = await Promise.all([
+    [data, holdings, usedCategories, counterparties] = await Promise.all([
       api.transactions.list({ page, txn_id, search, account_id, from_date, to_date, page_size: 50, needs_review: needs_review || undefined }),
       api.holdings.list(true),
       api.categories.usedList(),
+      api.counterparties.list(),
     ]);
   } catch {
     // API offline
@@ -210,6 +212,7 @@ export default async function TransactionsPage({
         transactions={data.items}
         accountMap={accountMap}
         usedCategories={usedCategories}
+        counterparties={counterparties}
       />
 
       {/* Pagination */}

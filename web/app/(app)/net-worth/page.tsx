@@ -55,7 +55,12 @@ export default async function NetWorthPage() {
   // from the backend and deliberately excludes FD (shown separately above),
   // so it can't drift from /investments' own totals.
   const totalInvestments = parseFloat(summary.total_investments);
-  const netWorth          = parseFloat(summary.net_worth);
+  // "Your money" net worth: gross minus money held for others, plus money owed
+  // to you. Falls back to gross when the additive field is absent.
+  const grossNetWorth     = parseFloat(summary.net_worth);
+  const netWorth          = parseFloat(summary.net_worth_own ?? summary.net_worth);
+  const counterpartyPayable    = parseFloat(summary.counterparty_payable ?? "0");
+  const counterpartyReceivable = parseFloat(summary.counterparty_receivable ?? "0");
 
   // A card's last statement balance stays on the holding until the next
   // statement arrives — paying it off doesn't write a new (lower) snapshot.
@@ -131,8 +136,15 @@ export default async function NetWorthPage() {
         <CardContent className="p-5">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-5 pb-4 border-b">
             <div>
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Net Worth</p>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Your Net Worth</p>
               <p className="text-2xl font-bold mt-0.5">{formatINR(netWorth)}</p>
+              {(counterpartyPayable !== 0 || counterpartyReceivable !== 0) && (
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Gross {formatINR(grossNetWorth)}
+                  {counterpartyPayable !== 0 && ` · −${formatINR(counterpartyPayable)} held for others`}
+                  {counterpartyReceivable !== 0 && ` · +${formatINR(counterpartyReceivable)} owed to you`}
+                </p>
+              )}
               {summary.net_worth_synced_at && (
                 <p className="text-xs text-muted-foreground mt-0.5">Updated {formatRelativeTime(summary.net_worth_synced_at)}</p>
               )}

@@ -32,6 +32,9 @@ class StatementSummary:
 class BaseParser(ABC):
     bank_name: str | None = None  # Override in subclasses to populate bill.biller
     account_type: str | None = None  # "credit_card" | "savings_account" | None
+    # Human-friendly name shown in upload results ("HDFC Savings — Delimited").
+    # Falls back to the class name when unset.
+    display_label: str | None = None
 
     def __init__(self, password: str | None = None) -> None:
         self._password = password  # for encrypted files (PDF/XLSX); None means parser-derived

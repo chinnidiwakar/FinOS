@@ -64,6 +64,12 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
     """
     from api.schemas.transactions import resolve_txn_type
 
+    # "Not my money" rows are manually classified (nature + counterparty). Leave
+    # their category/txn_type alone so automation can't silently reclassify them
+    # back into spend/income. Clearing the nature is a user action.
+    if txn.nature is not None:
+        return 0, None
+
     # merchant_clean can be a truncated/lossy version of description_raw (e.g.
     # Axis SMS narrations get cut off by the carrier before we ever see them —
     # "SWIGGY INSTAMART PRIVATE LIM..." arrived as merchant_clean="SWIG"), which
@@ -409,6 +415,7 @@ async def apply_llm_categorization(session: AsyncSession, person_id: UUID, batch
         select(Transaction)
         .where(Transaction.person_id == person_id)
         .where(Transaction.category.is_(None))
+        .where(Transaction.nature.is_(None))  # never reclassify "not my money" rows
         .limit(batch_size)
     )
     txns = list(txns_result.scalars())

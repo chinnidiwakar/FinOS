@@ -28,14 +28,17 @@ export function NetWorthChart({ data }: Props) {
   const chartData = data.map(d => ({
     date:         d.date,
     label:        shortDate(d.date),
-    net_worth:    d.net_worth,
+    net_worth:    d.net_worth_own ?? d.net_worth,
+    gross:        d.net_worth,
     assets:       d.total_assets,
     liabilities:  d.total_liabilities,
   }));
 
   const latest   = data[data.length - 1];
   const earliest = data[0];
-  const change   = latest.net_worth - earliest.net_worth;
+  const latestOwn   = latest.net_worth_own ?? latest.net_worth;
+  const earliestOwn = earliest.net_worth_own ?? earliest.net_worth;
+  const change   = latestOwn - earliestOwn;
   const isUp     = change >= 0;
 
   return (
@@ -43,8 +46,11 @@ export function NetWorthChart({ data }: Props) {
       {/* Summary */}
       <div className="flex items-end gap-4 px-1">
         <div>
-          <p className="text-xs text-muted-foreground">Net Worth</p>
-          <p className="text-2xl font-bold">{formatINR(latest.net_worth)}</p>
+          <p className="text-xs text-muted-foreground">Your Net Worth</p>
+          <p className="text-2xl font-bold">{formatINR(latestOwn)}</p>
+          {latest.net_worth_own != null && latest.net_worth_own !== latest.net_worth && (
+            <p className="text-[11px] text-muted-foreground">Gross {formatINR(latest.net_worth)}</p>
+          )}
         </div>
         <p className={`text-sm font-medium mb-0.5 ${isUp ? "text-positive" : "text-negative"}`}>
           {isUp ? "▲" : "▼"} {formatINR(Math.abs(change))} since {shortDate(earliest.date)}

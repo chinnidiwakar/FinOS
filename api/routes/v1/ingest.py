@@ -263,7 +263,7 @@ async def ingest_sms(
 
     account_id = await resolve_account(
         db, parsed.account_last4, parsed.account_kind, person_id=token_person_id,
-        institution=parsed.bank if not parsed.account_last4 else None,
+        institution=parsed.bank,
     )
     if account_id is None:
         logger.info(

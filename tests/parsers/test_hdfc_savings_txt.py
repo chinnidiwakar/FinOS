@@ -107,8 +107,14 @@ class TestDetect:
     def test_true_for_hdfc_txt(self, tmp_path):
         assert HdfcSavingsTXTParser.detect(_write_txt(tmp_path, _FULL_TXT)) is True
 
-    def test_false_for_non_txt_extension(self, tmp_path):
+    def test_true_for_csv_suffix(self, tmp_path):
+        # HDFC's "Delimited" download can arrive as .csv — accepted by content.
         f = tmp_path / "statement.csv"
+        f.write_text(_FULL_TXT)
+        assert HdfcSavingsTXTParser.detect(f) is True
+
+    def test_false_for_pdf_suffix(self, tmp_path):
+        f = tmp_path / "statement.pdf"
         f.write_text(_FULL_TXT)
         assert HdfcSavingsTXTParser.detect(f) is False
 
@@ -149,6 +155,15 @@ class TestParse:
         interest = next(t for t in txns if "QUARTERLY INTEREST" in t.description_raw)
         assert interest.description_raw == "QUARTERLY INTEREST CREDIT 50300742122261"
 
+    def test_description_keeps_numeric_comma(self, tmp_path):
+        row = (
+            " 20/04/25,EMI 1,000 cashback,20/04/25,0.00,2,499.00,0000123,3,000.00"
+        )
+        txns = _parse("\n" + _HEADER + "\n" + row + "\n", tmp_path)
+        assert len(txns) == 1
+        assert txns[0].description_raw == "EMI 1,000 cashback"
+        assert txns[0].amount == Decimal("2499.00")
+
     def test_no_header_returns_empty(self, tmp_path):
         assert _parse("Date,Foo,Bar\n01/04/25,test,test\n", tmp_path) == []
 
@@ -162,6 +177,34 @@ class TestParse:
         txns = _parse(content, tmp_path)
         assert len(txns) == 1
         assert txns[0].amount == Decimal("1.00")
+
+
+# ── Cross-format detection (text vs delimited are different HDFC downloads) ──
+
+_TEXT_STATEMENT = """
+HDFC BANK Ltd.  Page No .: 1  Statement of accounts
+MR. TEST USER            Account No : 50100162116816
+--------  ----------------------------------------  ----------------  --------  ------------------  ------------------  ------------------
+Date      Narration                                 Chq./Ref.No.      Value Dt  Withdrawal Amt.     Deposit Amt.      Closing Balance
+--------  ----------------------------------------  ----------------  --------  ------------------  ------------------  ------------------
+01/12/26  UPI-TEST-1234                             0000123           01/12/26           108.00                             99,892.00
+"""
+
+
+class TestCrossFormatDetect:
+    def test_delimited_detect_false_for_text_statement(self, tmp_path):
+        from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
+        assert HdfcSavingsTXTParser.detect(_write_txt(tmp_path, _TEXT_STATEMENT)) is False
+
+    def test_delimited_detect_true_for_csv_suffix(self, tmp_path):
+        from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
+        f = tmp_path / "statement.csv"
+        f.write_text(_FULL_TXT)
+        assert HdfcSavingsTXTParser.detect(f) is True
+
+    def test_text_detect_false_for_delimited_statement(self, tmp_path):
+        from parsers.hdfc_savings_text import HdfcSavingsTextParser
+        assert HdfcSavingsTextParser.detect(_write_txt(tmp_path, _FULL_TXT)) is False
 
 
 # ── Golden-file test ──────────────────────────────────────────────────────────
