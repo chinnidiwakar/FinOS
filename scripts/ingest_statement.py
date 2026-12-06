@@ -43,6 +43,7 @@ from parsers.hdfc_savings_text import HdfcSavingsTextParser
 from parsers.icici_cc_pdf import IciciCCPDFParser
 from parsers.idbi_savings_pdf import IdbiSavingsPDFParser
 from parsers.kotak_savings_pdf import KotakSavingsPDFParser
+from parsers.sbi_card_pdf import SbiCardPDFParser
 from parsers.sbi_savings_pdf import SbiSavingsPDFParser
 from parsers.uco_savings_pdf import UcoBankSavingsPDFParser
 
@@ -50,6 +51,7 @@ _PARSERS: list[type[BaseParser]] = [
     IciciCCPDFParser,
     AxisCCPDFParser,
     HdfcCCPDFParser,
+    SbiCardPDFParser,
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,

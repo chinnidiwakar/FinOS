@@ -146,6 +146,41 @@ class TestHdfcCandidates:
         assert len(cands) == len(set(cands))
 
 
+# ── SBI Card ──────────────────────────────────────────────────────────────────
+#
+# SBI Card (PULSE / Cashback / …) passwords are DDMMYYYY + last4 and, unlike the
+# other banks, do NOT use the cardholder name — so they must still derive when
+# name is empty.
+
+class TestSbiCardCandidates:
+    _dob = date(1990, 3, 15)   # → DDMM 1503, DDMMYYYY 15031990
+
+    def test_ddmmyyyy_plus_last4_first(self):
+        cands = candidate_passwords("sbi card", "", self._dob, "5172")
+        assert cands[0] == "150319905172"
+
+    def test_name_not_required(self):
+        assert candidate_passwords("sbi card", "", self._dob, "5172")
+
+    def test_missing_last4_still_derives(self):
+        cands = candidate_passwords("sbi", "", self._dob, None)
+        assert "15031990" in cands
+
+    def test_missing_dob_still_derives(self):
+        cands = candidate_passwords("sbi", "", None, "5172")
+        assert cands and all(isinstance(c, str) for c in cands)
+
+    def test_no_duplicates(self):
+        cands = candidate_passwords("sbi card", "", self._dob, "1503")
+        assert len(cands) == len(set(cands))
+
+    def test_override_still_first(self):
+        cands = candidate_passwords(
+            "sbi card", "", self._dob, "5172", override={"password": "pw123"},
+        )
+        assert cands[0] == "pw123"
+
+
 # ── Unknown bank fallback ─────────────────────────────────────────────────────
 
 class TestUnknownBank:

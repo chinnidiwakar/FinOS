@@ -25,6 +25,7 @@ from parsers.base import BaseParser
 from parsers.hdfc_cc_csv import HdfcCCCSVParser
 from parsers.hdfc_savings_txt import HdfcSavingsTXTParser
 from parsers.hdfc_savings_text import HdfcSavingsTextParser
+from parsers.sbi_card_pdf import SbiCardPDFParser
 
 _PARSERS: list[type[BaseParser]] = [
     AxisSavingsParser,
@@ -33,6 +34,7 @@ _PARSERS: list[type[BaseParser]] = [
     HdfcSavingsTextParser,
     AxisCCXLSXParser,
     HdfcCCCSVParser,
+    SbiCardPDFParser,
 ]
 
 

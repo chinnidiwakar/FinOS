@@ -107,6 +107,7 @@ export function UploadForm({ holdings }: Props) {
 
   const groups = groupHoldings(holdings);
   const showPassword = file && (mode === "ppf" || /\.(pdf|xlsx)$/i.test(file.name));
+  const showPasswordHint = file && /\.pdf$/i.test(file.name) && mode === "statement";
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
@@ -221,6 +222,13 @@ export function UploadForm({ holdings }: Props) {
             placeholder={mode === "ppf" ? "Usually none for HDFC" : "e.g. NAME01011990"}
             autoComplete="off"
           />
+          {showPasswordHint && (
+            <p className="text-xs text-muted-foreground">
+              Optional — we first try unlocking with your date of birth and the card&apos;s
+              last 4 digits (set both in Settings / Accounts). Only enter a password if
+              that doesn&apos;t work.
+            </p>
+          )}
         </div>
       )}
 

@@ -74,16 +74,19 @@ def candidate_passwords(
     if override.get("password"):
         add(override["password"])
 
-    if not person_name:
+    # Banks whose scheme never uses the cardholder name can proceed without it
+    # (e.g. SBI Card = DOB + last4). Everyone else needs a name token below.
+    bank_lower = bank.lower()
+    name_optional = "sbi" in bank_lower
+
+    if not person_name and not name_optional:
         return results
 
     # Use name_on_card override if provided (card name can differ from profile name)
     effective_name = override.get("name_on_card") or person_name
-    token = _name_token(effective_name, 4)
-    if not token:
+    token = _name_token(effective_name, 4) if effective_name else ""
+    if not token and not name_optional:
         return results
-
-    bank_lower = bank.lower()
 
     if "icici" in bank_lower:
         # ICICI: lowercase token + DDMM  (e.g. "arun" + "1806" → "arun1806")
@@ -134,6 +137,23 @@ def candidate_passwords(
             )
         if last4:
             add(token.upper() + last4, token.lower() + last4)
+
+    elif "sbi" in bank_lower:
+        # SBI Card (PULSE / Cashback / …): DDMMYYYY + last4, confirmed by the
+        # cardholder. Last-4 comes from the holding metadata (the statement only
+        # masks to two digits). Every combination is guarded — last4 or dob may
+        # be None — and cheap alternates are appended so a card-vs-account quad
+        # mismatch degrades instead of failing outright.
+        if dob and last4:
+            add(
+                _ddmmyyyy(dob) + last4,
+                _ddmm(dob) + last4,
+                last4 + _ddmmyyyy(dob),
+            )
+        if dob:
+            add(_ddmmyyyy(dob), _ddmm(dob))
+        if last4:
+            add(last4)
 
     else:
         # Unknown bank — try all common combos so new banks degrade gracefully
