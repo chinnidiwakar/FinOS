@@ -79,3 +79,23 @@ Thumbs.db
 # Local Claude Code agent config/session data
 .claude/
 .playwright-mcp/
+
+# Sensitive financial documents
+*.pdf
+
+# Temporary parser artifacts
+tmp/
+*.png
+*.jpg
+*.jpeg
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+secrets/
