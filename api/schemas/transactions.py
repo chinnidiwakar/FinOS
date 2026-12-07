@@ -66,6 +66,7 @@ CATEGORY_TO_TXN_TYPE: dict[str, TxnType] = {
     "Transfer":             TxnType.transfer,
     "Credit Card Payment":  TxnType.cc_payment,
     "Investments":          TxnType.investment,
+    "Refund":               TxnType.refund,
 }
 
 # Categories that are deliberately ambiguous — they don't imply anything about

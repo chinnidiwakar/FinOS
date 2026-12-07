@@ -17,10 +17,10 @@ from sqlalchemy import select
 from api.models.holdings import Holding
 from api.models.persons import Person
 from api.models.transactions import CategoryRule, Transaction, TxnType
-from api.routes.v1.spend import get_cashflow
+from api.routes.v1.spend import get_cashflow, get_spend_summary
 from api.schemas.categories import STANDARD_CATEGORIES
 from api.schemas.transactions import resolve_txn_type
-from api.services.categorization import _build_prompt, _parse_llm_response, apply_rules
+from api.services.categorization import _apply_rules_to_one, _build_prompt, _parse_llm_response, apply_rules
 
 
 @pytest_asyncio.fixture
@@ -62,6 +62,41 @@ def test_resolve_concrete_category_resets_stale_structural_type():
 def test_resolve_ambiguous_preserves_ingest_guess():
     assert resolve_txn_type(None, TxnType.investment) == TxnType.investment
     assert resolve_txn_type("Other", TxnType.cc_payment) == TxnType.cc_payment
+
+
+def test_resolve_refund_category():
+    assert resolve_txn_type("Refund", TxnType.standard) == TxnType.refund
+
+
+def test_rule_emi_does_not_overwrite_refund():
+    txn = _txn(
+        Person(id=uuid.uuid4(), name="t"),
+        Holding(id=uuid.uuid4()),
+        amount=Decimal("20410.00"),
+        description_raw="AGGREGATOR EMI - OFFUS CREDIT",
+        txn_type=TxnType.refund,
+    )
+    emi_rule = CategoryRule(
+        id=uuid.uuid4(), pattern="emi", pattern_type="contains",
+        category="EMI", priority=10, is_active=True,
+    )
+    _apply_rules_to_one(txn, [emi_rule])
+    assert txn.category == "Refund"
+    assert txn.txn_type == TxnType.refund
+
+
+def test_llm_does_not_overwrite_refund_to_emi():
+    txn = _txn(
+        Person(id=uuid.uuid4(), name="t"),
+        Holding(id=uuid.uuid4()),
+        amount=Decimal("20410.00"),
+        description_raw="AGGREGATOR EMI - OFFUS CREDIT",
+        txn_type=TxnType.refund,
+    )
+    n = _parse_llm_response(f"{txn.id}: EMI", {str(txn.id): txn}, STANDARD_CATEGORIES)
+    assert n == 1
+    assert txn.category == "Refund"
+    assert txn.txn_type == TxnType.refund
 
 
 # ── LLM path syncs txn_type ───────────────────────────────────────────────────
@@ -173,3 +208,19 @@ async def test_cashflow_buckets(db_session, account):
     assert by_type["cc_payment"].excluded_from_total is True
     assert cf.total_out == Decimal("850.00")  # 100+50+500+200, cc excluded
     assert cf.total_in == Decimal("8000.00")
+
+
+@pytest.mark.asyncio
+async def test_spend_summary_nets_refunds_and_excludes_from_income(db_session, account):
+    person, holding = account
+    db_session.add_all([
+        _txn(person, holding, amount=Decimal("-20410.00"), txn_type=TxnType.standard, category="Shopping"),
+        _txn(person, holding, amount=Decimal("-3400.00"),  txn_type=TxnType.standard, category="EMI"),
+        _txn(person, holding, amount=Decimal("20410.00"),  txn_type=TxnType.refund,   category="Refund"),
+        _txn(person, holding, amount=Decimal("50000.00"),  txn_type=TxnType.standard, category="Salary"),
+    ])
+    await db_session.commit()
+
+    summary = await get_spend_summary(db_session, person.id, "2026-04")
+    assert summary.total_spend == Decimal("3400.00")
+    assert summary.total_income == Decimal("50000.00")

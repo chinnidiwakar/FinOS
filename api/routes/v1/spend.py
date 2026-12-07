@@ -21,6 +21,7 @@ from api.services.recurring import normalize_merchant
 router = APIRouter()
 
 _EXCLUDED = [TxnType.transfer, TxnType.cc_payment, TxnType.investment]
+_INCOME_EXCLUDED = [*_EXCLUDED, TxnType.refund]
 _EFFECTIVE_CAT = func.coalesce(Transaction.user_category, Transaction.category)
 
 # A txn "needs review" if the LLM was unsure about its category, OR it has no
@@ -99,7 +100,7 @@ async def get_spend_summary(
                 func.sum(case((Transaction.user_category.isnot(None), 1), else_=0)).label("user_set_count"),
             )
             .where(Transaction.person_id == person_id)
-            .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.txn_type.notin_(_INCOME_EXCLUDED))
             .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= date_start)
             .where(Transaction.txn_date <= date_end)
@@ -108,10 +109,23 @@ async def get_spend_summary(
             .order_by(func.sum(Transaction.amount).desc())
         )
 
+    async def _refund_total(date_start, date_end) -> Decimal:
+        q = await db.execute(
+            select(func.coalesce(func.sum(Transaction.amount), 0))
+            .where(Transaction.person_id == person_id)
+            .where(Transaction.txn_type == TxnType.refund)
+            .where(Transaction.nature.is_(None))
+            .where(Transaction.txn_date >= date_start)
+            .where(Transaction.txn_date <= date_end)
+            .where(Transaction.amount > 0)
+        )
+        return Decimal(str(q.scalar_one() or 0))
+
     # Current month
     expense_q = await db.execute(_expense_by_cat(start, end))
     expense_rows = expense_q.all()
-    total_spend = abs(sum(r.total for r in expense_rows))
+    cur_refunds = await _refund_total(start, end)
+    total_spend = max(Decimal(0), abs(sum(r.total for r in expense_rows)) - cur_refunds)
 
     income_q = await db.execute(_income_by_cat(start, end))
     income_rows = income_q.all()
@@ -120,7 +134,8 @@ async def get_spend_summary(
     # Previous month (for deltas)
     prev_expense_q = await db.execute(_expense_by_cat(prev_start, prev_end))
     prev_expense_rows = prev_expense_q.all()
-    prev_total_spend = abs(sum(r.total for r in prev_expense_rows))
+    prev_refunds = await _refund_total(prev_start, prev_end)
+    prev_total_spend = max(Decimal(0), abs(sum(r.total for r in prev_expense_rows)) - prev_refunds)
     prev_by_cat: dict[str, Decimal] = {
         (r.category or "Uncategorized"): abs(r.total) for r in prev_expense_rows
     }
@@ -280,7 +295,7 @@ async def get_cashflow(
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
-        .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(Transaction.txn_type.notin_(_INCOME_EXCLUDED))
         .where(Transaction.nature.is_(None))
         .where(Transaction.amount > 0)
     )

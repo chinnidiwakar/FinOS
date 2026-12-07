@@ -4,10 +4,15 @@ YES BANK Credit Card (Uni & Uni RuPay) PDF statement parser tests.
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
 
 from api.models.transactions import TxnType
+from api.services.parser_registry import PARSERS
 from api.services.statement_password import candidate_passwords
+from parsers.base import BaseParser
 from parsers.yes_bank_card_pdf import (
+    YesBankCardPDFParser,
     _extract_summary,
     _extract_transactions,
     _parse_row,
@@ -93,3 +98,26 @@ class TestExtractTransactionsAndSummary:
 def test_yes_bank_password_candidates():
     pwds = candidate_passwords("YES Bank", "", date(1984, 8, 1), None)
     assert pwds[0] == "01081984"
+
+
+def test_yes_bank_parser_metadata_and_statement_balance():
+    assert YesBankCardPDFParser.bank_name == "Yes Bank"
+    parser = YesBankCardPDFParser()
+    with patch.object(parser, "_pages_text", return_value=[_PAGE1_UNI_RUPAY]):
+        assert parser.statement_balance(Path("dummy.pdf")) == (
+            Decimal("2653.22"),
+            date(2026, 11, 16),
+        )
+
+
+def test_all_cc_parsers_define_bank_name_and_balance_hooks():
+    cc_parsers = [cls for cls in PARSERS if cls.account_type == "credit_card"]
+    assert cc_parsers
+    for cls in cc_parsers:
+        assert cls.bank_name, f"{cls.__name__} must set bank_name"
+        assert cls.statement_summary is not BaseParser.statement_summary, (
+            f"{cls.__name__} must override statement_summary()"
+        )
+        assert cls.statement_balance is not BaseParser.statement_balance, (
+            f"{cls.__name__} must override statement_balance()"
+        )

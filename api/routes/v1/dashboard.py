@@ -39,7 +39,16 @@ async def get_summary(db: DB, person_id: PersonID):
                 func.sum(Transaction.amount).filter(Transaction.amount < 0), 0
             ).label("total"),
             func.coalesce(
-                func.sum(Transaction.amount).filter(Transaction.amount > 0), 0
+                func.sum(Transaction.amount).filter(
+                    and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund)
+                ),
+                0,
+            ).label("refunds"),
+            func.coalesce(
+                func.sum(Transaction.amount).filter(
+                    and_(Transaction.amount > 0, Transaction.txn_type != TxnType.refund)
+                ),
+                0,
             ).label("income"),
             # txn_count keeps its historical meaning: number of spend rows.
             func.count().filter(Transaction.amount < 0).label("txn_count"),
@@ -52,7 +61,12 @@ async def get_summary(db: DB, person_id: PersonID):
         .limit(12)
     )
     monthly_spend = [
-        MonthlySpend(month=r.month, total=abs(r.total), income=r.income, txn_count=r.txn_count)
+        MonthlySpend(
+            month=r.month,
+            total=max(Decimal(0), abs(r.total) - r.refunds),
+            income=r.income,
+            txn_count=r.txn_count,
+        )
         for r in reversed(monthly_q.all())
     ]
 

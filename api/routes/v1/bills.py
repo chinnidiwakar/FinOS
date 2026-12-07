@@ -111,8 +111,10 @@ async def patch_bill(bill_id: UUID, body: BillPatch, person_id: PersonID, db: DB
         bill = await repo.mark_paid(db, person_id, bill_id)
     elif body.status == "dismissed":
         bill = await repo.dismiss(db, person_id, bill_id)
+    elif body.status == "open":
+        bill = await repo.reopen(db, person_id, bill_id)
     else:
-        raise HTTPException(status_code=400, detail="status must be 'paid' or 'dismissed'")
+        raise HTTPException(status_code=400, detail="status must be 'paid', 'dismissed', or 'open'")
     if bill is None:
         raise HTTPException(status_code=404, detail="Bill not found")
     await db.commit()

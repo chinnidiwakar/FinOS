@@ -30,6 +30,7 @@ STANDARD_CATEGORIES = [
     "Travel",
     "Banking Fees",
     "Credit Card Payment",
+    "Refund",
     "Subscription",
     "Lending",
     "Other",

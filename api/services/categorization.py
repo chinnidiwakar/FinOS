@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.models.transactions import CategoryRule, Transaction
+from api.models.transactions import CategoryRule, Transaction, TxnType
 from api.repos.category_rules import get_active_rules_ordered, record_rule_hits
 from api.schemas.categories import STANDARD_CATEGORIES
 
@@ -62,7 +62,7 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
       - matched_rule_id: the rule that matched this pass (for hit-count
         telemetry), or None if nothing matched.
     """
-    from api.schemas.transactions import resolve_txn_type
+    from api.schemas.transactions import CATEGORY_TO_TXN_TYPE, resolve_txn_type
 
     # "Not my money" rows are manually classified (nature + counterparty). Leave
     # their category/txn_type alone so automation can't silently reclassify them
@@ -77,9 +77,15 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
     # merchant_clean-or-nothing. Search both so a rule can match whichever field
     # actually has the identifying text.
     target = " ".join(filter(None, [txn.merchant_clean, txn.description_raw]))
+    is_refund = txn.txn_type == TxnType.refund
     changed_fields = 0
     matched_rule_id: UUID | None = None
     for rule in rules:
+        # Ingest-detected refunds/EMI-reversals should only match structural
+        # rules (Transfer / Credit Card Payment / Refund), never debit rules
+        # like "EMI" or "Shopping".
+        if is_refund and rule.category not in CATEGORY_TO_TXN_TYPE:
+            continue
         if rule_covers(rule, target):
             matched_rule_id = rule.id
             if txn.category != rule.category:
@@ -91,6 +97,12 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
                 txn.needs_review = False
                 changed_fields += 1
             break
+
+    if is_refund and matched_rule_id is None and txn.category is None and txn.user_category is None:
+        txn.category = "Refund"
+        if txn.needs_review:
+            txn.needs_review = False
+        changed_fields += 1
 
     # Keep txn_type in sync with the effective category (user override wins).
     # Unconditional — not just inside the match branch above — so a category
@@ -266,7 +278,7 @@ _ALWAYS_REVIEW_CATEGORIES = {"Lending"}
 
 
 def _parse_llm_response(text: str, txn_map: dict, categories: list) -> int:
-    from api.schemas.transactions import resolve_txn_type
+    from api.schemas.transactions import CATEGORY_TO_TXN_TYPE, resolve_txn_type
 
     updated = 0
     for line in text.strip().splitlines():
@@ -279,6 +291,9 @@ def _parse_llm_response(text: str, txn_map: dict, categories: list) -> int:
         category = raw_category.rstrip("?").strip()
         if txn_id in txn_map and category in categories:
             txn = txn_map[txn_id]
+            if txn.txn_type == TxnType.refund and category not in CATEGORY_TO_TXN_TYPE:
+                category = "Refund"
+                unsure = False
             txn.category = category
             txn.needs_review = unsure or category in _ALWAYS_REVIEW_CATEGORIES
             # Sync txn_type so LLM-categorized Investments/Transfers/CC payments

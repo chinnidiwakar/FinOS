@@ -302,7 +302,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
         account_id?: string | null;
         statement_period?: string | null;
       }) => f<Bill>("/bills", { method: "POST", body: JSON.stringify(body) }),
-      patch: (id: string, status: "paid" | "dismissed") =>
+      patch: (id: string, status: "paid" | "dismissed" | "open") =>
         f<Bill>(`/bills/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
     },
     recurring: {

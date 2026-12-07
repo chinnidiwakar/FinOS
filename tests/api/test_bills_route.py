@@ -60,6 +60,24 @@ async def test_patch_dismiss_succeeds_through_the_real_route(client, db_session,
     assert resp.json()["status"] == "dismissed"
 
 
+async def test_patch_reopen_paid_bill_succeeds_through_the_real_route(client, db_session, person):
+    bill = await upsert_bill(
+        db_session, person_id=person.id, kind="utility", biller="BESCOM",
+        due_date=date(2026, 8, 1), amount_due=Decimal("1499.00"), source="manual",
+    )
+    paid = await client.patch(f"/v1/bills/{bill.id}", json={"status": "paid"})
+    assert paid.status_code == 200
+    assert paid.json()["status"] == "paid"
+
+    reopened = await client.patch(f"/v1/bills/{bill.id}", json={"status": "open"})
+    assert reopened.status_code == 200
+    body = reopened.json()
+    assert body["status"] == "open"
+    assert body["paid_at"] is None
+    assert body["paid_txn_id"] is None
+    assert body["paid_via"] is None
+
+
 async def test_post_create_bill_succeeds_through_the_real_route(client, person):
     resp = await client.post(
         "/v1/bills",

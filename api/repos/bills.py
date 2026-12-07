@@ -251,3 +251,15 @@ async def dismiss(db: AsyncSession, person_id: UUID, bill_id: UUID) -> Bill | No
     bill.status = "dismissed"
     await db.flush()
     return bill
+
+
+async def reopen(db: AsyncSession, person_id: UUID, bill_id: UUID) -> Bill | None:
+    """Reopen a paid or dismissed bill back to open status."""
+    bill = await get_bill(db, person_id, bill_id)
+    if bill is None:
+        return None
+    bill.status = "open"
+    bill.paid_txn_id = None
+    bill.paid_at = None
+    await db.flush()
+    return bill

@@ -31,6 +31,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   "Travel": "#38bdf8",
   "Banking Fees": "#94a3b8",
   "Credit Card Payment": "#94a3b8",
+  "Refund": "#10b981",
   "Subscription": "#d946ef",
   "Lending": "#a855f7",
   "Other": "#9ca3af",

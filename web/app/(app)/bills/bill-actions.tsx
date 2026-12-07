@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, X, Plus } from "lucide-react";
+import { Check, X, Plus, RotateCcw } from "lucide-react";
 import { api, type Bill, type BillCategory } from "@/lib/api";
 import { BILL_CATEGORIES } from "@/lib/bill-categories";
 import { Button } from "@/components/ui/button";
@@ -13,11 +13,7 @@ export function BillRowActions({ bill }: { bill: Bill }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
-  // Only an open bill needs a decision — one already auto-settled (or
-  // previously dismissed) has nothing left to act on here.
-  if (bill.status !== "open") return null;
-
-  async function act(status: "paid" | "dismissed") {
+  async function act(status: "paid" | "dismissed" | "open") {
     setBusy(true);
     try {
       await api.bills.patch(bill.id, status);
@@ -25,6 +21,21 @@ export function BillRowActions({ bill }: { bill: Bill }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (bill.status !== "open") {
+    return (
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={() => act("open")}
+        className="text-muted-foreground"
+        title="Reopen bill"
+      >
+        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Undo
+      </Button>
+    );
   }
 
   return (

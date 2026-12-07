@@ -178,11 +178,13 @@ def _extract_summary(pages_text: list[str]) -> StatementSummary | None:
 
 class YesBankCardPDFParser(BaseParser):
     name = "yes_bank_card_pdf"
-    bank = "YES Bank"
+    bank_name = "Yes Bank"
     account_type = "credit_card"
+    display_label = "Yes Bank — Credit Card (Uni / Uni RuPay)"
     file_types = [".pdf"]
 
     def __init__(self, password: str | None = None) -> None:
+        super().__init__(password=password)
         self.password = password
 
     def _pages_text(self, file: Path) -> list[str]:
@@ -207,3 +209,9 @@ class YesBankCardPDFParser(BaseParser):
 
     def statement_summary(self, file: Path) -> StatementSummary | None:
         return _extract_summary(self._pages_text(file))
+
+    def statement_balance(self, file: Path) -> tuple[Decimal, date] | None:
+        summary = self.statement_summary(file)
+        if summary and summary.total_due is not None:
+            return summary.total_due, summary.statement_date or summary.due_date
+        return None

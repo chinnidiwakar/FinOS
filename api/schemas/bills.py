@@ -53,7 +53,7 @@ class BillCreate(BaseModel):
 
 
 class BillPatch(BaseModel):
-    status: str                     # "paid" | "dismissed"
+    status: str                     # "paid" | "dismissed" | "open"
 
 
 class BillDigestRead(BaseModel):
