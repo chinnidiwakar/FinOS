@@ -82,8 +82,13 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_amazonpay_balance(raw, received_at)
     elif "airbnk" in s:
         result = _parse_airtel_wallet(raw, received_at)
+    elif "yesbnk" in s or "yesbk" in s or "yesbank" in s:
+        result = _parse_yes(raw, received_at)
     else:
         result = None
+
+    if result is None and "yes bank" in raw.lower():
+        result = _parse_yes(raw, received_at)
 
     return result or _axios_fallback(raw, sender, received_at)
 
@@ -712,6 +717,64 @@ def _parse_airtel_wallet(raw: str, received_at: datetime) -> ParsedSMS | None:
                 account_last4="", account_kind="wallet", bank="Airtel",
                 merchant=m[1].strip(), txn_ref=extract_reference_value(t), description_raw=raw,
                 available_balance=_amt(m[3]),
+            )
+
+    return None
+
+
+# ── YES BANK ──────────────────────────────────────────────────────────────────
+
+def _parse_yes(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # 1. CC spend (INR or Forex) —
+    #    "INR 230.00 spent on YES BANK Card X5236 @UPI_VALUE MART SUPER M 18-10-2026 11:00:17 am. Avl Lmt INR 456,547.77..."
+    #    "USD 1.36 spent on YES BANK Card X6109 @COMMANDCODE.AI 04-12-2026 07:37:44 am. Avl Lmt INR 458,103.00..."
+    m = re.search(
+        r"\b([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\s+spent on YES BANK Card\s+X?(\d{4})\s+"
+        r"@(.+?)\s+(\d{2}-\d{2}-\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?",
+        t, re.I,
+    )
+    if m:
+        ccy = m[1].upper()
+        fx_amt = _amt(m[2])
+        if fx_amt and fx_amt > 0:
+            merchant = m[4].strip()
+            is_forex = ccy != "INR"
+            desc = f"[{ccy} {m[2].replace(',', '').strip()}] {raw}" if is_forex else raw
+            return ParsedSMS(
+                amount=Decimal("0.00") if is_forex else fx_amt,
+                txn_type=_classify(merchant, raw),
+                direction="debit",
+                txn_date=_date(m[5], received_at),
+                account_last4=m[3],
+                account_kind="cc",
+                bank="yes",
+                merchant=merchant,
+                txn_ref=extract_reference_value(t),
+                description_raw=desc,
+            )
+
+    # 2. CC payment received ack —
+    #    "Dear Cardmember, payment of Rs.14,011.95 is received towards your YES BANK Credit Card ending 5236..."
+    m = re.search(
+        r"payment of Rs\.?\s*([\d,]+(?:\.\d+)?)\s+is received towards your YES BANK Credit Card ending\s+(\d{4})",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a and a > 0:
+            return ParsedSMS(
+                amount=a,
+                txn_type=TxnType.cc_payment,
+                direction="credit",
+                txn_date=received_at.date(),
+                account_last4=m[2],
+                account_kind="cc",
+                bank="yes",
+                merchant=None,
+                txn_ref=extract_reference_value(t),
+                description_raw=raw,
             )
 
     return None

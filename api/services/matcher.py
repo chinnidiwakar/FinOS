@@ -18,6 +18,7 @@ Source authority (who wins on conflicting fields): manual > statement > sms.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, time, timedelta
 from decimal import Decimal
@@ -46,6 +47,35 @@ _WINDOW_DAYS = {"statement": 3, "email": 3, "sms": 3}
 # prefix of the other, but only above this length so short numeric RRNs can't
 # collide by accident.
 _MIN_PREFIX_LEN = 10
+_FOREX_TAG_RE = re.compile(r"^\[([A-Z]{3}\s+[\d,]+(?:\.\d+)?)\]\s*")
+
+
+def _extract_forex_tag(description_raw: str | None) -> str | None:
+    if not description_raw:
+        return None
+    m = _FOREX_TAG_RE.match(description_raw)
+    return m.group(1) if m else None
+
+
+def _norm_alnum(s: str | None) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+
+
+def _forex_merchant_matches(merchant: str | None, stmt_desc: str | None) -> bool:
+    """True when a forex alert's merchant matches a statement description."""
+    m_raw = (merchant or "").strip()
+    d_norm = _norm_alnum(stmt_desc)
+    if not m_raw or not d_norm:
+        return False
+    m_norm = _norm_alnum(m_raw)
+    if len(m_norm) >= 4 and m_norm in d_norm:
+        return True
+    # Try longest alphanumeric token (handles prefixes like "SC* STACKSOCIAL" or "UPI_FOO")
+    tokens = [t for t in re.findall(r"[A-Za-z0-9]{4,}", m_raw)]
+    if not tokens:
+        return False
+    longest = max(tokens, key=len).upper()
+    return longest in d_norm
 
 
 def _normalize_ref(ref: str | None) -> str | None:
@@ -151,7 +181,12 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     # If multiple (e.g. three Groww SIPs on the same day with identical NACH text)
     # → fall through; hash+balance still differentiates them within the same upload.
     if match is None and c.source == "statement":
-        norm_col = func.upper(func.regexp_replace(Transaction.description_raw, r"\s", "", "g"))
+        norm_col = func.upper(
+            func.regexp_replace(
+                func.regexp_replace(Transaction.description_raw, r"^\[[A-Z]{3}\s+[\d,.]+\]\s*", ""),
+                r"\s", "", "g",
+            )
+        )
         norm_val = "".join(c.description_raw.split()).upper()
         res = await session.execute(
             select(Transaction).where(
@@ -222,6 +257,56 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                     len(cands), c.amount, c.account_id, c.txn_date,
                 )
 
+    # ── Tier 1.5: Forex reconciliation (pending 0-INR alert ↔ statement INR) ───
+    # Non-INR SMS/email alerts are stored with amount=0 and "[USD 1.36] ..." in
+    # description_raw because banks only settle the realized INR amount on the
+    # monthly statement. Bridge the two by (account, date ± window, merchant).
+    if match is None:
+        lo, hi = c.txn_date - timedelta(days=window), c.txn_date + timedelta(days=window)
+        c_fx_tag = _extract_forex_tag(c.description_raw)
+        if c.source == "statement" and c.amount < 0:
+            res = await session.execute(
+                select(Transaction).where(
+                    Transaction.account_id == c.account_id,
+                    Transaction.amount == Decimal("0.00"),
+                    Transaction.txn_date >= lo,
+                    Transaction.txn_date <= hi,
+                    Transaction.source.in_(("sms", "email")),
+                    Transaction.description_raw.like("[%]%"),
+                ).limit(10)
+            )
+            fx_cands = [
+                t for t in res.scalars()
+                if _extract_forex_tag(t.description_raw)
+                and _forex_merchant_matches(t.merchant_clean, c.description_raw)
+            ]
+            if len(fx_cands) == 1:
+                match = fx_cands[0]
+            elif len(fx_cands) > 1:
+                same_day = [t for t in fx_cands if t.txn_date == c.txn_date]
+                if len(same_day) == 1:
+                    match = same_day[0]
+        elif c.source in ("sms", "email") and c.amount == Decimal("0.00") and c_fx_tag:
+            res = await session.execute(
+                select(Transaction).where(
+                    Transaction.account_id == c.account_id,
+                    Transaction.source == "statement",
+                    Transaction.amount < 0,
+                    Transaction.txn_date >= lo,
+                    Transaction.txn_date <= hi,
+                ).limit(10)
+            )
+            fx_cands = [
+                t for t in res.scalars()
+                if _forex_merchant_matches(c.merchant_clean, t.description_raw)
+            ]
+            if len(fx_cands) == 1:
+                match = fx_cands[0]
+            elif len(fx_cands) > 1:
+                same_day = [t for t in fx_cands if t.txn_date == c.txn_date]
+                if len(same_day) == 1:
+                    match = same_day[0]
+
     # ── Apply outcome ─────────────────────────────────────────────────────────
     if match is not None:
         incoming_rank = _authority(c.source)
@@ -247,9 +332,15 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             # Incoming is more authoritative (e.g. statement upgrading an SMS/email row,
             # or email upgrading a provisional SMS row).
             # Authoritative amount/date/description win; preserve user_category (sacred).
+            existing_fx_tag = _extract_forex_tag(match.description_raw)
+            incoming_fx_tag = _extract_forex_tag(c.description_raw)
+            new_desc = c.description_raw
+            if existing_fx_tag and not incoming_fx_tag:
+                new_desc = f"[{existing_fx_tag}] {c.description_raw}"
+
             match.amount          = c.amount
             match.txn_date        = c.txn_date
-            match.description_raw = c.description_raw
+            match.description_raw = new_desc
             match.source          = c.source
             match.is_pending      = False
             match.confidence      = "manual" if match.user_category else _confidence_for(c.source)
@@ -261,9 +352,11 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             )
             return match.id, "merged"
         else:
-            # Incoming is same-or-less authoritative (e.g. SMS after statement).
-            # Content fields (amount/date/description) stay put; missing gaps above
-            # were still filled in.
+            # Incoming is same-or-less authoritative (e.g. SMS/email after statement).
+            # Preserve any forex tag onto the statement row if it didn't have one yet.
+            incoming_fx_tag = _extract_forex_tag(c.description_raw)
+            if incoming_fx_tag and not _extract_forex_tag(match.description_raw):
+                match.description_raw = f"[{incoming_fx_tag}] {match.description_raw}"
             match.observation_count += 1
             return match.id, "duplicate"
 

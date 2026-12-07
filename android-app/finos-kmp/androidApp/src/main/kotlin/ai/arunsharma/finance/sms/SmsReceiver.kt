@@ -24,7 +24,7 @@ class SmsReceiver : BroadcastReceiver() {
         // install / no connectivity yet) — after that, the backend-configured list
         // from TokenStore.loadSmsSenderPatterns() takes over. See docs/ctx/sms.md.
         private val FALLBACK_MONITORED_SENDERS = setOf(
-            "jd-axisbk-s", "icicibk", "hdfcbk", "axisbk", "kotakb", "idbi", "idbibk",
+            "jd-axisbk-s", "icicibk", "hdfcbk", "axisbk", "kotakb", "idbi", "idbibk", "yesbnk", "yesbk",
         )
 
         // OTPs, passwords, and other sensitive non-transaction content stay on device only.

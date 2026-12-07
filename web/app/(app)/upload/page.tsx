@@ -14,6 +14,7 @@ const BANK_FORMATS = [
   { bank: "HDFC Bank",      type: "Savings",     format: "TXT · Text",      note: "Net Banking → Download Account Statement → Text — fixed-width print format (\"Statement of accounts\")" },
   { bank: "HDFC Bank",      type: "Credit Card", format: "CSV",  note: "SmartPay / NeuCoins export" },
   { bank: "SBI Card",       type: "Credit Card", format: "PDF · PULSE / Cashback / other", note: "Emailed monthly from Statements@sbicard.com — password-protected. Add your date of birth (Settings) and the card's real last 4 digits (on the Accounts page) and it unlocks automatically. PULSE, Cashback & other SBI Card products share this layout." },
+  { bank: "YES BANK",       type: "Credit Card", format: "PDF · Uni / Uni RuPay", note: "Emailed monthly from estatement@yes.bank.in — password is your Date of Birth (DDMMYYYY). Add your DOB in Settings and it unlocks automatically." },
   { bank: "HDFC Bank",      type: "Savings",     format: "PDF",  note: "\"Combined Email Statement\" emailed monthly — password is your Customer ID" },
   { bank: "Axis Bank",      type: "Savings",     format: "PDF",  note: "\"Interactive One Glance Statement\" / relationship statement emailed monthly (password-protected)" },
   { bank: "SBI",            type: "Savings",     format: "PDF",  note: "Net Banking → Account Statement (password-protected)" },

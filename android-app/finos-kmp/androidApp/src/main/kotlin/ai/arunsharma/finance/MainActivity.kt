@@ -2,10 +2,12 @@ package ai.arunsharma.finance
 
 import ai.arunsharma.finance.shared.FinosApp
 import ai.arunsharma.finance.sms.SmsSenderConfigWorker
+import ai.arunsharma.finance.zerodha.ZerodhaStatusWorker
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -25,16 +27,20 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val SENDER_CONFIG_PERIODIC_WORK = "sms-sender-config-periodic"
         private const val SENDER_CONFIG_ONESHOT_WORK = "sms-sender-config-refresh"
+        private const val ZERODHA_DAILY_CHECK_WORK = "zerodha-daily-status-check"
     }
 
-    private val smsPermissions = arrayOf(
-        Manifest.permission.RECEIVE_SMS,
-        Manifest.permission.READ_SMS,
-    )
+    private val runtimePermissions = buildList {
+        add(Manifest.permission.RECEIVE_SMS)
+        add(Manifest.permission.READ_SMS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }.toTypedArray()
 
-    private val requestSmsPermissions = registerForActivityResult(
+    private val requestRuntimePermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* SmsReceiver fires automatically once permissions are granted */ }
+    ) { /* SmsReceiver & notifications fire automatically once permissions are granted */ }
 
     private val requestBatteryExemption = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -43,8 +49,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (smsPermissions.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
-            requestSmsPermissions.launch(smsPermissions)
+        if (runtimePermissions.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
+            requestRuntimePermissions.launch(runtimePermissions)
         }
 
         requestBatteryOptimizationExemptionIfNeeded()
@@ -61,6 +67,13 @@ class MainActivity : ComponentActivity() {
             SENDER_CONFIG_ONESHOT_WORK,
             ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<SmsSenderConfigWorker>().build(),
+        )
+        workManager.enqueueUniquePeriodicWork(
+            ZERODHA_DAILY_CHECK_WORK,
+            ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<ZerodhaStatusWorker>(24, TimeUnit.HOURS)
+                .setInitialDelay(ZerodhaStatusWorker.initialDelayTo10AmMillis(), TimeUnit.MILLISECONDS)
+                .build(),
         )
 
         setContent {

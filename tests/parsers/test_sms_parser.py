@@ -407,3 +407,52 @@ def test_hdfc_statement_generated_sms_returns_none():
         "AD-HDFCBK-S", _RECV_AXIS_STMT,
     )
     assert r is None
+
+
+# ── YES BANK Credit Card ─────────────────────────────────────────────────────
+
+def test_yes_bank_inr_spend_sms():
+    sms = (
+        "INR 230.00 spent on YES BANK Card X5236 @UPI_VALUE MART SUPER M "
+        "18-10-2026 11:00:17 am. Avl Lmt INR 456,547.77. SMS BLKCC 5236 to 9840909000 if not you"
+    )
+    r = parse_sms(sms, "VM-YESBNK-S", datetime(2026, 10, 18, 11, 0, 20))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "5236"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("230.00")
+    assert r.merchant == "UPI_VALUE MART SUPER M"
+    assert r.txn_date == date(2026, 10, 18)
+    assert not r.description_raw.startswith("[")
+
+
+def test_yes_bank_forex_usd_spend_sms():
+    sms = (
+        "USD 1.36 spent on YES BANK Card X6109 @COMMANDCODE.AI "
+        "04-12-2026 07:37:44 am. Avl Lmt INR 458,103.00. SMS BLKCC 6109 to 9840909000 if not you"
+    )
+    r = parse_sms(sms, "VM-YESBNK-S", datetime(2026, 12, 4, 7, 38, 0))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_last4 == "6109"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("0.00")
+    assert r.merchant == "COMMANDCODE.AI"
+    assert r.txn_date == date(2026, 12, 4)
+    assert r.description_raw.startswith("[USD 1.36] ")
+
+
+def test_yes_bank_payment_received_sms():
+    sms = (
+        "Dear Cardmember, payment of Rs.14,011.95 is received towards your YES BANK "
+        "Credit Card ending 5236. It will reflect in your Credit Card within 1-2 working days"
+    )
+    r = parse_sms(sms, "VM-YESBK-S", datetime(2026, 11, 22, 10, 0, 0))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_last4 == "5236"
+    assert r.direction == "credit"
+    assert r.txn_type.value == "cc_payment"
+    assert r.amount == Decimal("14011.95")

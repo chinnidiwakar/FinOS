@@ -477,3 +477,57 @@ async def test_statement_whitespace_variant_is_deduped(db_session, account):
     await db_session.commit()
     assert status == "duplicate"
     assert await _count(db_session, holding.id) == 1
+
+
+async def test_forex_sms_then_statement_merges_and_preserves_tag(db_session, account):
+    """A pending 0-INR forex SMS/email alert merges with the later statement row,
+    populates the realized INR amount, and preserves the [USD ...] badge."""
+    person, holding = account
+    sid, s1 = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_date=date(2026, 12, 4),
+        amount=Decimal("0.00"), merchant_clean="COMMANDCODE.AI",
+        description_raw="[USD 1.36] USD 1.36 spent on YES BANK Card X6109 @COMMANDCODE.AI",
+    ))
+    await db_session.commit()
+    assert s1 == "inserted"
+
+    cid, s2 = await match_or_insert(db_session, _cand(
+        holding, person, source="statement", txn_date=date(2026, 12, 5),
+        amount=Decimal("-118.50"),
+        description_raw="COMMANDCODE.AI SAN FRANCISCO US - Ref No: MT26338",
+    ))
+    await db_session.commit()
+    assert s2 == "merged"
+    assert cid == sid
+    assert await _count(db_session, holding.id) == 1
+
+    txn = await db_session.get(Transaction, cid)
+    assert txn.amount == Decimal("-118.50")
+    assert txn.is_pending is False
+    assert txn.description_raw.startswith("[USD 1.36] COMMANDCODE.AI")
+
+
+async def test_forex_statement_then_email_attaches_tag(db_session, account):
+    """If the statement arrived first, a later forex email attaches the [USD ...] tag."""
+    person, holding = account
+    cid, s1 = await match_or_insert(db_session, _cand(
+        holding, person, source="statement", txn_date=date(2026, 10, 1),
+        amount=Decimal("-945.00"),
+        description_raw="SC* STACKSOCIAL LOS ANGELES US",
+    ))
+    await db_session.commit()
+    assert s1 == "inserted"
+
+    eid, s2 = await match_or_insert(db_session, _cand(
+        holding, person, source="email", txn_date=date(2026, 10, 1),
+        amount=Decimal("0.00"), merchant_clean="SC* STACKSOCIAL",
+        description_raw="[USD 11.00] USD 11.00 has been spent...",
+    ))
+    await db_session.commit()
+    assert s2 == "duplicate"
+    assert eid == cid
+    assert await _count(db_session, holding.id) == 1
+
+    txn = await db_session.get(Transaction, cid)
+    assert txn.amount == Decimal("-945.00")
+    assert txn.description_raw.startswith("[USD 11.00] ")

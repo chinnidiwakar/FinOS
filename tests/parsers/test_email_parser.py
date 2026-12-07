@@ -823,3 +823,40 @@ def test_html_stripper_ignores_style_content():
     assert r is not None
     assert r.amount == Decimal("200.00")
     assert r.merchant == "ZOMATO"
+
+
+# ── YES BANK Credit Card alert emails ─────────────────────────────────────────
+
+def test_yes_bank_inr_alert_email():
+    body = (
+        "Dear Customer, Greetings from YES BANK. INR 70.00 has been spent on your "
+        "YES BANK Credit Card ending with 5236 at UPI_AL SABA RESTAURANT on "
+        "01-12-2026 at 09:46:11 pm. Avl Bal INR 455,472.54."
+    )
+    r = parse_email(body, "alerts@yes.bank.in", "YES BANK - Transaction Alert", datetime(2026, 12, 1, 21, 46))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "5236"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("70.00")
+    assert r.merchant == "UPI_AL SABA RESTAURANT"
+    assert r.txn_date == date(2026, 12, 1)
+    assert not r.description_raw.startswith("[")
+
+
+def test_yes_bank_usd_forex_alert_email():
+    body = (
+        "Dear Customer, Greetings from YES BANK. USD 11.00 has been spent on your "
+        "YES BANK Credit Card ending with 6109 at SC* STACKSOCIAL on "
+        "01-10-2026 at 11:47:07 am. Avl Bal INR 458,056.77."
+    )
+    r = parse_email(body, "alerts@yes.bank.in", "YES BANK - Transaction Alert", datetime(2026, 10, 1, 11, 47))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_last4 == "6109"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("0.00")
+    assert r.merchant == "SC* STACKSOCIAL"
+    assert r.txn_date == date(2026, 10, 1)
+    assert r.description_raw.startswith("[USD 11.00] ")

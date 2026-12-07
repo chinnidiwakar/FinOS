@@ -77,7 +77,7 @@ def candidate_passwords(
     # Banks whose scheme never uses the cardholder name can proceed without it
     # (e.g. SBI Card = DOB + last4). Everyone else needs a name token below.
     bank_lower = bank.lower()
-    name_optional = "sbi" in bank_lower
+    name_optional = "sbi" in bank_lower or "yes" in bank_lower
 
     if not person_name and not name_optional:
         return results
@@ -154,6 +154,13 @@ def candidate_passwords(
             add(_ddmmyyyy(dob), _ddmm(dob))
         if last4:
             add(last4)
+
+    elif "yes" in bank_lower:
+        # YES BANK Credit Card (Uni / Uni RuPay): Date of Birth in DDMMYYYY format
+        if dob:
+            add(_ddmmyyyy(dob), _ddmm(dob))
+            if token:
+                add(token.upper() + _ddmm(dob), token.lower() + _ddmm(dob))
 
     else:
         # Unknown bank — try all common combos so new banks degrade gracefully

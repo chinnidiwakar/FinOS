@@ -48,6 +48,7 @@ _POLL_QUERY = (
     "from:(alerts@hdfcbank.bank.in OR alerts@axis.bank.in OR AxisBank.Alerts@axis.bank.in"
     " OR statements@axis.bank.in OR cc.statements@axis.bank.in"
     " OR Emailstatements.cards@hdfcbank.bank.in"
+    " OR estatement@yes.bank.in OR alerts@yes.bank.in"
     " OR credit_cards@icici.bank.in OR cards@icici.bank.in"
     " OR services@custcomm.icicibank.com OR services@customer.icici.bank.in"
     " OR services@customercomm.icicibank.com OR services@custcomm.icici.bank.in"
@@ -73,6 +74,7 @@ _DISCOVERY_DOMAINS = [
     # --- RBI .bank.in mandate (Oct 2025 deadline) — likely active ---
     "@sbi.bank.in",
     "@icici.bank.in",
+    "@yes.bank.in",
     "@kotak.bank.in",
     "@indusind.bank.in",
     "@yesbank.bank.in",
@@ -393,6 +395,7 @@ _BANK_SENDER_MAP = {
     "hdfcbank.net": "hdfc",  # HDFC's "Combined Email Statement" sender — different domain from the alert/CC sender
     "icici.bank.in": "icici",
     "icicibank.com": "icici",
+    "yes.bank.in": "yes",
     "kotak.bank.in": "kotak",
     "kotak.com": "kotak",
     "federalbank.co.in": "federal",  # Scapia Federal Credit Card (co-branded, issued by Federal Bank)
@@ -417,6 +420,7 @@ _BANK_INSTITUTION_HINTS = {
     "axis": "axis",
     "hdfc": "hdfc",
     "icici": "icici",
+    "yes": "yes",
     "kotak": "kotak",
     "federal": "federal",
     "idbi": "idbi",

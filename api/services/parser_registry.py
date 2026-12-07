@@ -17,12 +17,14 @@ from parsers.kotak_savings_pdf import KotakSavingsPDFParser
 from parsers.sbi_card_pdf import SbiCardPDFParser
 from parsers.sbi_savings_pdf import SbiSavingsPDFParser
 from parsers.uco_savings_pdf import UcoBankSavingsPDFParser
+from parsers.yes_bank_card_pdf import YesBankCardPDFParser
 
 PARSERS: list[type[BaseParser]] = [
     IciciCCPDFParser,
     AxisCCPDFParser,
     HdfcCCPDFParser,
     SbiCardPDFParser,
+    YesBankCardPDFParser,
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,

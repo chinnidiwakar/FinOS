@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Coins, DollarSign, Euro, IndianRupee, PoundSterling } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { BankBadge } from "@/components/bank-badge";
 import { CategoryEdit } from "@/components/category-edit";
@@ -26,6 +26,66 @@ function amountColorClass(amt: number, t: Transaction) {
   if (amt < 0) return "text-destructive";
   if (t.txn_type === "cc_payment") return "text-muted-foreground";
   return "text-green-600 dark:text-green-400";
+}
+
+const FOREX_TAG_RE = /^\[([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\]\s*(.*)$/;
+
+function parseForex(descriptionRaw: string): { currency: string; fxAmount: string; cleanDesc: string } | null {
+  const m = FOREX_TAG_RE.exec(descriptionRaw);
+  if (!m) return null;
+  return { currency: m[1], fxAmount: m[2], cleanDesc: m[3] || descriptionRaw };
+}
+
+function CurrencyIcon({ currency, className = "h-3 w-3" }: { currency: string; className?: string }) {
+  switch (currency) {
+    case "USD":
+      return <DollarSign className={className} />;
+    case "EUR":
+      return <Euro className={className} />;
+    case "GBP":
+      return <PoundSterling className={className} />;
+    case "INR":
+      return <IndianRupee className={className} />;
+    default:
+      return <Coins className={className} />;
+  }
+}
+
+function AmountDisplay({ t, amt }: { t: Transaction; amt: number }) {
+  const fx = parseForex(t.description_raw);
+  if (!fx) {
+    return (
+      <span className={`font-mono font-semibold ${amountColorClass(amt, t)}`}>
+        {formatINR(Math.abs(amt))}
+      </span>
+    );
+  }
+
+  const realized = Math.abs(amt) > 0;
+  return (
+    <div className="inline-flex flex-col items-end gap-0.5">
+      <span className={`inline-flex items-center gap-1 font-mono font-semibold ${realized ? amountColorClass(amt, t) : "text-amber-600 dark:text-amber-400"}`}>
+        <CurrencyIcon currency={fx.currency} className="h-3.5 w-3.5 shrink-0" />
+        <span>{fx.fxAmount}</span>
+        <span className="text-[10px] font-sans font-semibold px-1 py-0.2 rounded bg-muted text-muted-foreground">
+          {fx.currency}
+        </span>
+      </span>
+      {realized ? (
+        <span className="inline-flex items-center gap-0.5 text-[11px] font-mono text-muted-foreground">
+          <IndianRupee className="h-2.5 w-2.5" />
+          <span>{formatINR(Math.abs(amt)).replace(/^₹/, "")}</span>
+          <span className="text-[9px] font-sans ml-0.5">INR</span>
+        </span>
+      ) : (
+        <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground/80 italic">
+          <IndianRupee className="h-2.5 w-2.5" />
+          <span>—</span>
+          <span className="text-[9px] not-italic ml-0.5">INR pending</span>
+        </span>
+      )}
+    </div>
+  );
 }
 
 function TxnSignals({ t }: { t: Transaction }) {
@@ -121,6 +181,8 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
+  const fx = parseForex(t.description_raw);
+  const displayDesc = fx ? fx.cleanDesc : t.description_raw;
 
   return (
     <div>
@@ -128,14 +190,14 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
       <div className="p-4 space-y-2">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm truncate">{t.description_raw}</p>
-            {t.merchant_clean && t.merchant_clean !== t.description_raw && (
+            <p className="text-sm truncate">{displayDesc}</p>
+            {t.merchant_clean && t.merchant_clean !== displayDesc && (
               <p className="text-xs text-muted-foreground truncate">{t.merchant_clean}</p>
             )}
           </div>
-          <span className={`shrink-0 font-mono font-semibold text-sm ${amountColorClass(amt, t)}`}>
-            {formatINR(Math.abs(amt))}
-          </span>
+          <div className="shrink-0 text-sm">
+            <AmountDisplay t={t} amt={amt} />
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
@@ -226,6 +288,8 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
+  const fx = parseForex(t.description_raw);
+  const displayDesc = fx ? fx.cleanDesc : t.description_raw;
 
   return (
     <>
@@ -245,8 +309,8 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
         </td>
 
         <td className="px-4 py-3 max-w-xs">
-          <p className="truncate" title={t.description_raw}>{t.description_raw}</p>
-          {t.merchant_clean && t.merchant_clean !== t.description_raw && (
+          <p className="truncate" title={t.description_raw}>{displayDesc}</p>
+          {t.merchant_clean && t.merchant_clean !== displayDesc && (
             <p className="text-xs text-muted-foreground truncate">{t.merchant_clean}</p>
           )}
           {currentNote && (
@@ -267,8 +331,8 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
           />
         </td>
 
-        <td className={`px-4 py-3 text-right font-mono font-semibold ${amountColorClass(amt, t)}`}>
-          {formatINR(Math.abs(amt))}
+        <td className="px-4 py-3 text-right">
+          <AmountDisplay t={t} amt={amt} />
         </td>
 
         <td className="pr-3 py-3 text-center">

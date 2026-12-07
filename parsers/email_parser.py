@@ -224,6 +224,8 @@ def _bank_from_sender(sender: str) -> str | None:
         return "kotak"
     if "icicibank" in s or "icicibankltd" in s or "icici" in s:
         return "icici"
+    if "yes.bank" in s or "yesbank" in s:
+        return "yes"
     return None
 
 
@@ -678,10 +680,70 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
     return None
 
 
+# ── YES BANK ──────────────────────────────────────────────────────────────────
+
+def _parse_yes(body: str, subject: str, received_at: datetime) -> ParsedEmail | None:
+    # 1. CC spend alert (INR or Forex) —
+    #    "INR 70.00 has been spent on your YES BANK Credit Card ending with 5236 at UPI_AL SABA RESTAURANT on 01-12-2026 at 09:46:11 pm."
+    #    "USD 1.36 has been spent on your YES BANK Credit Card ending with 6109 at COMMANDCODE.AI on 04-12-2026 at 07:37:44 am."
+    m = re.search(
+        r"\b([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\s+has\s+been\s+spent\s+on\s+your\s+YES\s+BANK\s+Credit\s+Card\s+"
+        r"ending\s+with\s+(\d{4})\s+at\s+(.+?)\s+on\s+(\d{2}-\d{2}-\d{4})\s+at\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?",
+        body, re.I,
+    )
+    if m:
+        ccy = m.group(1).upper()
+        amt_str = m.group(2).replace(",", "").strip()
+        fx_amt = _parse_amount(amt_str)
+        last4 = m.group(3)
+        merchant = m.group(4).strip()
+        dt = _parse_date(m.group(5), received_at)
+        if fx_amt and fx_amt > 0:
+            is_forex = ccy != "INR"
+            desc = f"[{ccy} {amt_str}] {body}" if is_forex else body
+            return ParsedEmail(
+                amount=Decimal("0.00") if is_forex else fx_amt,
+                txn_type=TxnType.standard,
+                direction="debit",
+                txn_date=dt,
+                account_last4=last4,
+                account_kind="cc",
+                bank="yes",
+                merchant=merchant,
+                txn_ref=extract_reference_value(body),
+                description_raw=desc,
+            )
+
+    # 2. CC payment received —
+    m = re.search(
+        r"payment\s+of\s+(?:Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)\s+(?:is\s+)?received\s+towards\s+your\s+YES\s+BANK\s+Credit\s+Card\s+ending\s+(?:with\s+)?(\d{4})",
+        body, re.I,
+    )
+    if m:
+        amt = _parse_amount(m.group(1))
+        if amt and amt > 0:
+            return ParsedEmail(
+                amount=amt,
+                txn_type=TxnType.cc_payment,
+                direction="credit",
+                txn_date=received_at.date(),
+                account_last4=m.group(2),
+                account_kind="cc",
+                bank="yes",
+                merchant=None,
+                txn_ref=extract_reference_value(body),
+                description_raw=body,
+            )
+
+    return None
+
+
 # ── Email classifier — is this a transaction alert at all? ────────────────────
 
 _TXN_SUBJECT_PATS = [
     re.compile(r"\bINR\s+[\d,]+(?:\.\d+)?\s+(spent|debited|credited)\b", re.I),
+    re.compile(r"\b[A-Z]{3}\s+[\d,]+(?:\.\d+)?\s+has\s+been\s+(?:spent|debited|credited)\b", re.I),
+    re.compile(r"\bYES\s+BANK\s*-\s*Transaction\s+Alert\b", re.I),
     re.compile(r"\bUPI\s+txn\b", re.I),
     re.compile(r"\bNEFT.RTGS\s+transaction\b", re.I),
     re.compile(r"\bdebited\s+from\s+your\b", re.I),
@@ -732,4 +794,6 @@ def _parse_from_parts(body: str, sender: str, subject: str, received_at: datetim
         return _parse_axis(body, subject, received_at)
     if bank == "icici":
         return _parse_icici(body, subject, received_at)
+    if bank == "yes":
+        return _parse_yes(body, subject, received_at)
     return None
