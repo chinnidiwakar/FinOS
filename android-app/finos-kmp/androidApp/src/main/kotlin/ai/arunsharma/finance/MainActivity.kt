@@ -1,5 +1,6 @@
 package ai.arunsharma.finance
 
+import ai.arunsharma.finance.bills.BillDueWorker
 import ai.arunsharma.finance.shared.FinosApp
 import ai.arunsharma.finance.sms.SmsSenderConfigWorker
 import ai.arunsharma.finance.zerodha.ZerodhaStatusWorker
@@ -28,6 +29,8 @@ class MainActivity : ComponentActivity() {
         private const val SENDER_CONFIG_PERIODIC_WORK = "sms-sender-config-periodic"
         private const val SENDER_CONFIG_ONESHOT_WORK = "sms-sender-config-refresh"
         private const val ZERODHA_DAILY_CHECK_WORK = "zerodha-daily-status-check"
+        private const val BILL_DUE_DAILY_CHECK_WORK = "bill-due-daily-check"
+        private const val BILL_DUE_ONESHOT_WORK = "bill-due-oneshot-check"
     }
 
     private val runtimePermissions = buildList {
@@ -74,6 +77,18 @@ class MainActivity : ComponentActivity() {
             PeriodicWorkRequestBuilder<ZerodhaStatusWorker>(24, TimeUnit.HOURS)
                 .setInitialDelay(ZerodhaStatusWorker.initialDelayTo10AmMillis(), TimeUnit.MILLISECONDS)
                 .build(),
+        )
+        workManager.enqueueUniquePeriodicWork(
+            BILL_DUE_DAILY_CHECK_WORK,
+            ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<BillDueWorker>(24, TimeUnit.HOURS)
+                .setInitialDelay(BillDueWorker.initialDelayTo9AmMillis(), TimeUnit.MILLISECONDS)
+                .build(),
+        )
+        workManager.enqueueUniqueWork(
+            BILL_DUE_ONESHOT_WORK,
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<BillDueWorker>().build(),
         )
 
         setContent {
