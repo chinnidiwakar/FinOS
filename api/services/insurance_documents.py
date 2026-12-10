@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import date
@@ -90,6 +91,15 @@ async def store_policy_document(
 
     content = await upload.read()
     safe_name, _ext = validate_document_upload(upload.filename, len(content))
+    file_hash = hashlib.sha256(content).hexdigest()
+
+    existing_docs = await list_documents(db, policy.id)
+    for existing in existing_docs:
+        if isinstance(existing.metadata_, dict) and existing.metadata_.get("sha256") == file_hash:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Duplicate document: '{existing.document_name}' with identical content is already attached.",
+            )
 
     doc_id = uuid.uuid4()
     dest_dir = (Path(settings.documents_dir) / str(person_id) / str(policy.id)).resolve()
@@ -113,7 +123,7 @@ async def store_policy_document(
         expiry_date=expiry_date,
         source=source,
         verification_status="unverified",
-        metadata_={},
+        metadata_={"sha256": file_hash},
     )
     db.add(doc)
     await db.flush()

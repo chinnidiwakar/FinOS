@@ -20,13 +20,23 @@ from api.models.insurance import (
 )
 from api.repos import insurance as repo
 from api.schemas.insurance import (
+    ConsolidatedFieldProvenance,
     InsuranceDashboard,
     InsurancePolicyCreate,
     InsurancePolicyDetail,
     InsurancePolicyRead,
     InsurancePolicyUpdate,
+    PolicyDataSourceRead,
     PolicyVerificationCreate,
 )
+
+AUTHORITATIVE_SOURCE_TYPES = frozenset({
+    "official_document",
+    "insurer_document",
+    "insurer_email",
+    "insurer_api",
+    "eia_export",
+})
 
 _ANNUAL_MULTIPLIER = {
     "monthly": Decimal("12"),
@@ -81,28 +91,113 @@ def life_policy_cover(
     return Decimal(policy.sum_assured) if policy.sum_assured is not None else Decimal("0")
 
 
+def _dedup_source_key(src: PolicyDataSource) -> str:
+    meta = getattr(src, "metadata_", None) or {}
+    if isinstance(meta, dict) and meta.get("sha256"):
+        return f"sha256:{meta['sha256']}"
+    if src.source_reference:
+        return f"{src.source_type}:{src.source_reference}"
+    return f"{src.source_type}:{src.id}"
+
+
+def _confidence_for_source_count(count: int) -> Decimal:
+    if count >= 3:
+        return Decimal("0.980")
+    if count == 2:
+        return Decimal("0.900")
+    if count == 1:
+        return Decimal("0.750")
+    return Decimal("0.300")
+
+
+def consolidate_field_provenance(sources: list[PolicyDataSource]) -> list[ConsolidatedFieldProvenance]:
+    """Group field provenance, deduplicate corroborating evidence, and score confidence."""
+    by_field: dict[str, list[PolicyDataSource]] = {}
+    for s in sources:
+        by_field.setdefault(s.field_name, []).append(s)
+
+    out: list[ConsolidatedFieldProvenance] = []
+    for field_name, field_sources in by_field.items():
+        auth_by_key: dict[str, PolicyDataSource] = {}
+        for s in field_sources:
+            if s.source_type in AUTHORITATIVE_SOURCE_TYPES and s.verification_status in ("verified", "recently_updated"):
+                auth_by_key[_dedup_source_key(s)] = s
+
+        deduped_auth = list(auth_by_key.values())
+        if deduped_auth:
+            distinct_vals = {
+                (s.extracted_value or "").strip().lower()
+                for s in deduped_auth
+                if s.extracted_value is not None
+            }
+            if len(distinct_vals) > 1:
+                status = "conflicting_data"
+                confidence = Decimal("0.400")
+                current_val = deduped_auth[-1].extracted_value
+            else:
+                status = "verified"
+                confidence = _confidence_for_source_count(len(deduped_auth))
+                latest = max(
+                    deduped_auth,
+                    key=lambda s: s.verified_at or s.source_timestamp or datetime.min.replace(tzinfo=timezone.utc),
+                )
+                current_val = latest.extracted_value
+            out.append(
+                ConsolidatedFieldProvenance(
+                    field_name=field_name,
+                    current_value=current_val,
+                    verification_status=status,
+                    confidence_score=confidence,
+                    source_count=len(deduped_auth),
+                    sources=[PolicyDataSourceRead.model_validate(s) for s in deduped_auth if s.id is not None],
+                )
+            )
+        else:
+            latest_manual = field_sources[-1]
+            out.append(
+                ConsolidatedFieldProvenance(
+                    field_name=field_name,
+                    current_value=latest_manual.extracted_value,
+                    verification_status="unverified",
+                    confidence_score=Decimal("0.300"),
+                    source_count=0,
+                    sources=[PolicyDataSourceRead.model_validate(s) for s in field_sources if s.id is not None],
+                )
+            )
+    return out
+
+
 def derive_policy_verification_summary(
     sources: list[PolicyDataSource],
 ) -> tuple[str, datetime | None, str | None]:
-    """Summarize field-level sources into a policy-level freshness status."""
+    """Summarize field-level sources into a policy-level freshness status.
+
+    Invariant: manual_entry alone can NEVER produce 'verified'.
+    """
     if not sources:
         return "unverified", None, None
 
-    statuses = {s.verification_status for s in sources}
-    if "conflicting_data" in statuses:
+    consolidated = consolidate_field_provenance(sources)
+    statuses = {c.verification_status for c in consolidated}
+    raw_statuses = {s.verification_status for s in sources}
+
+    if "conflicting_data" in statuses or "conflicting_data" in raw_statuses:
         overall = "conflicting_data"
-    elif "expired_information" in statuses:
+    elif "expired_information" in raw_statuses:
         overall = "expired_information"
-    elif "review_due" in statuses:
+    elif "review_due" in raw_statuses:
         overall = "review_due"
-    elif "recently_updated" in statuses:
+    elif "recently_updated" in raw_statuses:
         overall = "recently_updated"
-    elif all(s == "verified" for s in statuses):
+    elif consolidated and all(c.verification_status == "verified" for c in consolidated):
         overall = "verified"
     else:
         overall = "unverified"
 
-    verified_sources = [s for s in sources if s.verified_at is not None]
+    verified_sources = [
+        s for s in sources
+        if s.verified_at is not None and s.source_type in AUTHORITATIVE_SOURCE_TYPES and s.verification_status == "verified"
+    ]
     if verified_sources:
         latest = max(verified_sources, key=lambda s: s.verified_at)  # type: ignore[arg-type, return-value]
         return overall, latest.verified_at, latest.source_type
@@ -192,6 +287,8 @@ async def create_policy(
                 accepted_value=val_str,
                 source_type="manual_entry",
                 event_type="Initial Entry",
+                confirmed_at=now,
+                confirmed_by="user",
                 verification_status="unverified",
             )
         )
@@ -247,6 +344,8 @@ async def update_policy(
                         accepted_value=val_str,
                         source_type="manual_entry",
                         event_type="Field Updated",
+                        confirmed_at=now,
+                        confirmed_by="user",
                         verification_status="unverified",
                     )
                 )
@@ -358,6 +457,7 @@ async def to_policy_detail(db: AsyncSession, policy: InsurancePolicy) -> Insuran
         members=members,        # type: ignore[arg-type]
         data_sources=sources,   # type: ignore[arg-type]
         verification_events=events,  # type: ignore[arg-type]
+        consolidated_provenance=consolidate_field_provenance(sources),
     )
 
 

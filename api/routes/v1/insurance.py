@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from api.core.deps import DB, PersonID
 from api.repos import insurance as repo
 from api.schemas.insurance import (
+    DocumentAttestRequest,
     InsuranceDashboard,
     InsurancePolicyCreate,
     InsurancePolicyDetail,
@@ -259,6 +260,26 @@ async def download_policy_document(doc_id: UUID, person_id: PersonID, db: DB):
         media_type=doc.content_type or "application/octet-stream",
         filename=doc.document_name,
     )
+
+
+@router.post("/policies/{policy_id}/documents/{doc_id}/attest", response_model=list[PolicyVerificationEventRead])
+async def attest_policy_with_document(
+    policy_id: UUID,
+    doc_id: UUID,
+    body: DocumentAttestRequest,
+    person_id: PersonID,
+    db: DB,
+) -> list[PolicyVerificationEventRead]:
+    policy = await _require_policy(db, person_id, policy_id)
+    found = await doc_service.get_document_for_person(db, person_id, doc_id)
+    if found is None or found[1].id != policy.id:
+        raise HTTPException(status_code=404, detail="Document not found for this policy")
+    doc, _ = found
+    events = await verification_service.attest_fields_with_document(db, person_id, policy, doc, body)
+    await db.commit()
+    for ev in events:
+        await db.refresh(ev)
+    return [PolicyVerificationEventRead.model_validate(ev) for ev in events]
 
 
 @router.get("/verification/summary", response_model=VerificationSummary)

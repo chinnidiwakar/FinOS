@@ -260,9 +260,14 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
       {tab === "verification" && (
         <div className="space-y-4">
           <Card>
-            <CardHeader><CardTitle className="text-base">Field Provenance</CardTitle></CardHeader>
+            <CardHeader>
+              <CardTitle className="text-base">Field Provenance</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Manual form entries remain Unverified until backed by an uploaded policy document, insurer email, or authorized API. More corroborating sources increase confidence.
+              </p>
+            </CardHeader>
             <CardContent>
-              {policy.data_sources.length === 0 ? (
+              {(!policy.consolidated_provenance || policy.consolidated_provenance.length === 0) && policy.data_sources.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No provenance sources recorded.</p>
               ) : (
                 <div className="overflow-x-auto">
@@ -271,19 +276,25 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                       <tr className="border-b text-[10px] uppercase text-muted-foreground">
                         <th className="pb-2 pr-3">Field</th>
                         <th className="pb-2 pr-3">Value</th>
-                        <th className="pb-2 pr-3">Source</th>
+                        <th className="pb-2 pr-3">Evidence Sources</th>
+                        <th className="pb-2 pr-3">Confidence</th>
                         <th className="pb-2">Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {policy.data_sources.map(s => (
-                        <tr key={s.id} className="border-b last:border-0">
-                          <td className="py-2 pr-3 font-mono">{s.field_name}</td>
-                          <td className="py-2 pr-3">{s.extracted_value ?? "—"}</td>
-                          <td className="py-2 pr-3 text-muted-foreground">{s.source_type}</td>
+                      {(policy.consolidated_provenance ?? []).map(c => (
+                        <tr key={c.field_name} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">{c.field_name}</td>
+                          <td className="py-2 pr-3">{c.current_value ?? "—"}</td>
+                          <td className="py-2 pr-3 text-muted-foreground">
+                            {c.source_count > 0
+                              ? `${c.source_count} source${c.source_count > 1 ? "s" : ""} (${c.sources.map(s => s.source_type.replace("_", " ")).join(", ")})`
+                              : "Self-entered only (0 docs/emails)"}
+                          </td>
+                          <td className="py-2 pr-3">{Math.round(Number(c.confidence_score) * 100)}%</td>
                           <td className="py-2">
-                            <Badge variant={s.verification_status === "verified" ? "default" : "secondary"} className="text-[10px]">
-                              {s.verification_status}
+                            <Badge variant={c.verification_status === "verified" ? "default" : "secondary"} className="text-[10px]">
+                              {c.verification_status === "verified" ? "verified" : "unverified"}
                             </Badge>
                           </td>
                         </tr>
@@ -306,7 +317,7 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                     <Badge variant="outline" className="ml-2 text-[10px]">{ev.verification_status}</Badge>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {!ev.confirmed_at && (
+                    {!ev.confirmed_at && ev.source_type !== "manual_entry" && (
                       <>
                         <Button
                           size="sm"
@@ -541,11 +552,16 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                   e.preventDefault();
                   if (!docFile) return;
                   setBusy(true);
+                  setErrorMsg(null);
+                  setStatusMsg(null);
                   try {
                     await api.insurance.uploadDocument(policy.id, docFile, docType);
                     setDocFile(null);
                     setDocuments(await api.insurance.listDocuments(policy.id));
+                    setStatusMsg("Document uploaded privately.");
                     router.refresh();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : "Failed to upload document");
                   } finally {
                     setBusy(false);
                   }
@@ -575,20 +591,47 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                   <p className="py-3 text-muted-foreground">No documents uploaded yet.</p>
                 )}
                 {documents.map(doc => (
-                  <div key={doc.id} className="py-2 flex items-center justify-between gap-2">
+                  <div key={doc.id} className="py-2 flex items-center justify-between gap-2 flex-wrap">
                     <div>
                       <span className="font-medium">{doc.document_name}</span>
                       <span className="text-muted-foreground"> · {doc.document_type.replace("_", " ")}</span>
                       {doc.file_size != null && <span className="text-muted-foreground"> · {(doc.file_size / 1024).toFixed(1)} KB</span>}
                     </div>
-                    <a
-                      href={api.insurance.documentDownloadUrl(doc.id)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-primary hover:underline"
-                    >
-                      <Download className="h-3.5 w-3.5" /> Download
-                    </a>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setErrorMsg(null);
+                          setStatusMsg(null);
+                          try {
+                            const created = await api.insurance.attestDocument(policy.id, doc.id);
+                            setStatusMsg(
+                              created.length > 0
+                                ? `Verified ${created.length} field(s) using ${doc.document_name}.`
+                                : `${doc.document_name} is already linked to all populated fields.`
+                            );
+                            router.refresh();
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : "Failed to link document evidence");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 mr-1" /> Verify Fields with Doc
+                      </Button>
+                      <a
+                        href={api.insurance.documentDownloadUrl(doc.id)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Download
+                      </a>
+                    </div>
                   </div>
                 ))}
               </div>

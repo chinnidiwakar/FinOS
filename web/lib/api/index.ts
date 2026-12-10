@@ -362,6 +362,11 @@ export function buildApi(options?: { sessionCookie?: string }) {
         return res.json() as Promise<PolicyDocument>;
       },
       documentDownloadUrl: (docId: string) => `${baseUrl}/insurance/documents/${docId}/download`,
+      attestDocument: (policyId: string, docId: string, body?: { field_names?: string[]; notes?: string }) =>
+        f<PolicyVerificationEvent[]>(`/insurance/policies/${policyId}/documents/${docId}/attest`, {
+          method: "POST",
+          body: JSON.stringify(body ?? {}),
+        }),
       verificationSummary: () => f<VerificationSummary>("/insurance/verification/summary"),
       confirmVerification: (eventId: string, acceptedValue?: string) =>
         f<PolicyVerificationEvent>(`/insurance/verification/${eventId}/confirm`, {
@@ -643,6 +648,16 @@ export interface InsurancePolicyDetail extends InsurancePolicy {
   members: PolicyMember[];
   data_sources: PolicyDataSource[];
   verification_events: PolicyVerificationEvent[];
+  consolidated_provenance?: ConsolidatedFieldProvenance[];
+}
+
+export interface ConsolidatedFieldProvenance {
+  field_name: string;
+  current_value: string | null;
+  verification_status: string;
+  confidence_score: string;
+  source_count: number;
+  sources: PolicyDataSource[];
 }
 
 export interface InsurancePolicyCreate {

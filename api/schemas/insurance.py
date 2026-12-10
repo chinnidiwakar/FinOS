@@ -256,6 +256,7 @@ class InsurancePolicyDetail(InsurancePolicyRead):
     members: list[PolicyMemberRead] = Field(default_factory=list)
     data_sources: list[PolicyDataSourceRead] = Field(default_factory=list)
     verification_events: list[PolicyVerificationEventRead] = Field(default_factory=list)
+    consolidated_provenance: list[ConsolidatedFieldProvenance] = Field(default_factory=list)
 
 
 class InsuranceDashboard(BaseModel):
@@ -406,4 +407,19 @@ class VerificationSummary(BaseModel):
 
 class VerificationDecision(BaseModel):
     accepted_value: str | None = None
+    evidence_document_id: UUID | None = None
     notes: str | None = None
+
+
+class DocumentAttestRequest(BaseModel):
+    field_names: list[str] | None = None
+    notes: str | None = None
+
+
+class ConsolidatedFieldProvenance(BaseModel):
+    field_name: str
+    current_value: str | None = None
+    verification_status: str
+    confidence_score: Decimal
+    source_count: int
+    sources: list[PolicyDataSourceRead] = Field(default_factory=list)

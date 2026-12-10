@@ -268,3 +268,78 @@ def test_verification_precedence_and_conflict_detection():
     assert detect_conflict("12000", "12500") is True
     assert detect_conflict(" Active ", "active") is False
     assert detect_conflict(None, "12000") is False
+
+
+def test_manual_entry_never_self_verifies_and_consolidation_dedupes():
+    from uuid import uuid4
+    from api.models.insurance import PolicyDataSource
+    from api.services.insurance import consolidate_field_provenance, derive_policy_verification_summary
+
+    pid = uuid4()
+    # Even if a legacy manual_entry row has verification_status="verified", it stays unverified
+    manual = PolicyDataSource(
+        id=uuid4(),
+        policy_id=pid,
+        field_name="premium_amount",
+        source_type="manual_entry",
+        verification_status="verified",
+        extracted_value="12000",
+        metadata_={},
+    )
+    overall, _, _ = derive_policy_verification_summary([manual])
+    assert overall == "unverified"
+
+    # Two sources with the SAME sha256 deduplicate to source_count == 1 (0.750 confidence)
+    doc_a = PolicyDataSource(
+        id=uuid4(),
+        policy_id=pid,
+        field_name="premium_amount",
+        source_type="official_document",
+        source_reference="doc:1",
+        verification_status="verified",
+        extracted_value="12000",
+        metadata_={"sha256": "abc123"},
+    )
+    email_same_pdf = PolicyDataSource(
+        id=uuid4(),
+        policy_id=pid,
+        field_name="premium_amount",
+        source_type="insurer_email",
+        source_reference="msg:1",
+        verification_status="verified",
+        extracted_value="12000",
+        metadata_={"sha256": "abc123"},
+    )
+    c1 = consolidate_field_provenance([manual, doc_a, email_same_pdf])[0]
+    assert c1.source_count == 1
+    assert c1.confidence_score == Decimal("0.750")
+    assert c1.verification_status == "verified"
+
+    # Adding a second distinct authoritative source increases confidence to 0.900
+    receipt_b = PolicyDataSource(
+        id=uuid4(),
+        policy_id=pid,
+        field_name="premium_amount",
+        source_type="insurer_email",
+        source_reference="msg:2",
+        verification_status="verified",
+        extracted_value="12000",
+        metadata_={"sha256": "def456"},
+    )
+    c2 = consolidate_field_provenance([manual, doc_a, receipt_b])[0]
+    assert c2.source_count == 2
+    assert c2.confidence_score == Decimal("0.900")
+
+    # Conflicting authoritative values flag conflicting_data
+    conflict_src = PolicyDataSource(
+        id=uuid4(),
+        policy_id=pid,
+        field_name="premium_amount",
+        source_type="insurer_api",
+        source_reference="api:1",
+        verification_status="verified",
+        extracted_value="13500",
+        metadata_={},
+    )
+    c_conflict = consolidate_field_provenance([doc_a, conflict_src])[0]
+    assert c_conflict.verification_status == "conflicting_data"
