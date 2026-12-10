@@ -58,6 +58,8 @@ services:
       - "127.0.0.1:8000:8000"
     env_file:
       - .env
+    volumes:
+      - documents_data:/app/data/documents
     depends_on:
       db:
         condition: service_healthy
@@ -107,6 +109,8 @@ services:
       FINOS_API_BASE_URL: http://api:8000
     env_file:
       - .env
+    volumes:
+      - documents_data:/app/data/documents
     depends_on:
       db:
         condition: service_healthy
@@ -143,3 +147,4 @@ volumes:
   redis_data:
   parser_input:
   parser_output:
+  documents_data:

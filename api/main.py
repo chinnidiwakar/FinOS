@@ -104,6 +104,14 @@ async def lifespan(app: FastAPI):
         id="bills_reminders",
         replace_existing=True,
     )
+    # Insurance premiums: generate upcoming occurrences + reconcile payments.
+    from api.services.insurance_premiums import run_insurance_premiums_job
+    scheduler.add_job(
+        locked("insurance_premiums", run_insurance_premiums_job, ttl=600),
+        trigger=CronTrigger(hour=3, minute=5, timezone="UTC"),
+        id="insurance_premiums",
+        replace_existing=True,
+    )
     # Auto-price gold holdings (quantity_grams set) from spot + forex rates.
     from api.services.gold_price import run_gold_price_job
     scheduler.add_job(

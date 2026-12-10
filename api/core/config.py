@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # post-callback web redirect. Prod: https://finos.example.com
     public_base_url: str = "http://localhost:3000"
 
+    # Private local directory for uploaded policy documents (never served publicly).
+    documents_dir: str = "/app/data/documents"
+
     @model_validator(mode="after")
     def _default_google_oauth(self) -> "Settings":
         self.public_base_url = self.public_base_url.rstrip("/")

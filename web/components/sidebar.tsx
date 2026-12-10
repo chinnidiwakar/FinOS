@@ -5,7 +5,7 @@ import { useState, useEffect, Suspense } from "react";
 import {
   LayoutDashboard, CreditCard, Upload, ArrowLeftRight,
   Tag, BarChart2, TrendingUp, Landmark, Coins,
-  Menu, ChevronRight, LogOut, Settings, Plug, Activity, CalendarClock, Repeat, PiggyBank, Scale, Users,
+  Menu, ChevronRight, LogOut, Settings, Plug, Activity, CalendarClock, Repeat, PiggyBank, Scale, Users, Shield,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
@@ -35,6 +35,7 @@ const navGroups: { label: string | null; items: NavItem[] }[] = [
     label: "Plan",
     items: [
       { href: "/bills",     label: "Bills",     icon: CalendarClock },
+      { href: "/insurance", label: "Insurance", icon: Shield },
       { href: "/recurring", label: "Recurring", icon: Repeat },
     ],
   },

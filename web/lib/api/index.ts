@@ -311,6 +311,69 @@ export function buildApi(options?: { sessionCookie?: string }) {
       patch: (id: string, status: "paid" | "dismissed" | "open") =>
         f<Bill>(`/bills/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
     },
+    insurance: {
+      dashboard: () => f<InsuranceDashboard>("/insurance/dashboard"),
+      listPolicies: (params?: { policy_category?: string; policy_type?: string; policy_status?: string }) => {
+        const sp = new URLSearchParams();
+        if (params?.policy_category) sp.set("policy_category", params.policy_category);
+        if (params?.policy_type) sp.set("policy_type", params.policy_type);
+        if (params?.policy_status) sp.set("policy_status", params.policy_status);
+        const qs = sp.toString();
+        return f<InsurancePolicy[]>(`/insurance/policies${qs ? `?${qs}` : ""}`);
+      },
+      getPolicy: (id: string) => f<InsurancePolicyDetail>(`/insurance/policies/${id}`),
+      createPolicy: (body: InsurancePolicyCreate) =>
+        f<InsurancePolicyDetail>("/insurance/policies", { method: "POST", body: JSON.stringify(body) }),
+      updatePolicy: (id: string, body: Partial<InsurancePolicyCreate>) =>
+        f<InsurancePolicyDetail>(`/insurance/policies/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+      deletePolicy: (id: string) =>
+        fetch(`${baseUrl}/insurance/policies/${id}`, { method: "DELETE" })
+          .then(res => { if (!res.ok && res.status !== 204) throw new Error(`${res.status}`); }),
+      addMember: (policyId: string, body: PolicyMemberCreate) =>
+        f<PolicyMember>(`/insurance/policies/${policyId}/members`, { method: "POST", body: JSON.stringify(body) }),
+      removeMember: (policyId: string, memberId: string) =>
+        fetch(`${baseUrl}/insurance/policies/${policyId}/members/${memberId}`, { method: "DELETE" })
+          .then(res => { if (!res.ok && res.status !== 204) throw new Error(`${res.status}`); }),
+      listPremiums: (policyId: string) =>
+        f<PolicyPremium[]>(`/insurance/policies/${policyId}/premiums`),
+      addPremium: (policyId: string, body: PolicyPremiumCreate) =>
+        f<PolicyPremium>(`/insurance/policies/${policyId}/premiums`, { method: "POST", body: JSON.stringify(body) }),
+      generatePremiums: (policyId: string, lookaheadDays = 60) =>
+        f<PolicyPremium[]>(`/insurance/policies/${policyId}/premiums/generate?lookahead_days=${lookaheadDays}`, {
+          method: "POST",
+        }),
+      updatePremium: (premiumId: string, body: Partial<PolicyPremiumCreate>) =>
+        f<PolicyPremium>(`/insurance/premiums/${premiumId}`, { method: "PATCH", body: JSON.stringify(body) }),
+      reconcilePremiums: (policyId?: string) =>
+        f<PremiumReconcileResult>(`/insurance/premiums/reconcile${policyId ? `?policy_id=${policyId}` : ""}`, {
+          method: "POST",
+        }),
+      listDocuments: (policyId: string) =>
+        f<PolicyDocument[]>(`/insurance/policies/${policyId}/documents`),
+      uploadDocument: async (policyId: string, file: File, documentType = "other") => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("document_type", documentType);
+        const res = await fetch(`${baseUrl}/insurance/policies/${policyId}/documents`, {
+          method: "POST",
+          body: form,
+        });
+        if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+        return res.json() as Promise<PolicyDocument>;
+      },
+      documentDownloadUrl: (docId: string) => `${baseUrl}/insurance/documents/${docId}/download`,
+      verificationSummary: () => f<VerificationSummary>("/insurance/verification/summary"),
+      confirmVerification: (eventId: string, acceptedValue?: string) =>
+        f<PolicyVerificationEvent>(`/insurance/verification/${eventId}/confirm`, {
+          method: "POST",
+          body: JSON.stringify({ accepted_value: acceptedValue ?? null }),
+        }),
+      rejectVerification: (eventId: string, notes?: string) =>
+        f<PolicyVerificationEvent>(`/insurance/verification/${eventId}/reject`, {
+          method: "POST",
+          body: JSON.stringify({ notes: notes ?? null }),
+        }),
+    },
     recurring: {
       list: () => f<RecurringList>("/recurring"),
       sync: (useLlm = true) =>
@@ -454,6 +517,242 @@ export interface ReconcileResult {
   errors: number;
   remaining: number;
   sms_recovered: number;
+}
+
+export interface HealthPolicyDetails {
+  policy_id?: string;
+  total_sum_insured: string | null;
+  individual_sum_insured: string | null;
+  floater_sum_insured: string | null;
+  room_rent_limit: string | null;
+  icu_limit: string | null;
+  co_payment_percentage: string | null;
+  deductible_amount: string | null;
+  restoration_benefit: string | null;
+  no_claim_bonus: string | null;
+  cumulative_bonus: string | null;
+  pre_existing_disease_waiting_period: string | null;
+  specific_disease_waiting_period: string | null;
+  initial_waiting_period: string | null;
+  domiciliary_cover: boolean | null;
+  day_care_cover: boolean | null;
+  ambulance_cover: string | null;
+  maternity_cover: string | null;
+  organ_donor_cover: boolean | null;
+  consumables_cover: boolean | null;
+  network_hospital_information: string | null;
+  policy_wording_version: string | null;
+}
+
+export interface LifePolicyDetails {
+  policy_id?: string;
+  plan_name: string | null;
+  plan_number: string | null;
+  basic_sum_assured: string | null;
+  policy_term_years: number | null;
+  premium_paying_term_years: number | null;
+  commencement_age: number | null;
+  maturity_age: number | null;
+  guaranteed_benefits: string | null;
+  declared_bonus: string | null;
+  vested_bonus: string | null;
+  terminal_bonus: string | null;
+  survival_benefits: string | null;
+  maturity_benefit_estimate: string | null;
+  surrender_value: string | null;
+  loan_eligibility: boolean | null;
+  loan_amount: string | null;
+  nominee_information: string | null;
+}
+
+export interface PolicyMemberCreate {
+  person_name: string;
+  relationship: "self" | "spouse" | "child" | "parent" | "other";
+  date_of_birth?: string | null;
+  member_type?: string | null;
+  individual_sum_insured?: string | number | null;
+  notes?: string | null;
+}
+
+export interface PolicyMember extends PolicyMemberCreate {
+  id: string;
+  policy_id: string;
+}
+
+export interface PolicyDataSource {
+  id: string;
+  policy_id: string;
+  field_name: string;
+  source_type: string;
+  source_reference: string | null;
+  source_timestamp: string | null;
+  verified_at: string | null;
+  valid_until: string | null;
+  confidence_score: string | null;
+  verification_status: string;
+  extracted_value: string | null;
+}
+
+export interface PolicyVerificationEvent {
+  id: string;
+  policy_id: string;
+  field_name: string;
+  previous_value: string | null;
+  proposed_value: string | null;
+  accepted_value: string | null;
+  source_type: string;
+  source_reference: string | null;
+  event_type: string;
+  detected_at: string;
+  confirmed_at: string | null;
+  confirmed_by: string | null;
+  verification_status: string;
+}
+
+export interface InsurancePolicy {
+  id: string;
+  person_id: string;
+  provider: string;
+  policy_number_masked: string | null;
+  policy_name: string;
+  policy_category: "health" | "life" | "other";
+  policy_type: string;
+  policy_owner: string;
+  commencement_date: string | null;
+  expiry_date: string | null;
+  maturity_date: string | null;
+  sum_assured: string | null;
+  premium_amount: string | null;
+  premium_frequency: string;
+  next_premium_date: string | null;
+  grace_period_days: number | null;
+  policy_status: string;
+  currency: string;
+  notes: string | null;
+  verification_status: string;
+  last_verified_at: string | null;
+  last_verified_source: string | null;
+  member_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InsurancePolicyDetail extends InsurancePolicy {
+  health_details: HealthPolicyDetails | null;
+  life_details: LifePolicyDetails | null;
+  members: PolicyMember[];
+  data_sources: PolicyDataSource[];
+  verification_events: PolicyVerificationEvent[];
+}
+
+export interface InsurancePolicyCreate {
+  provider: string;
+  policy_number?: string | null;
+  policy_name: string;
+  policy_category: "health" | "life" | "other";
+  policy_type: string;
+  policy_owner: string;
+  commencement_date?: string | null;
+  expiry_date?: string | null;
+  maturity_date?: string | null;
+  sum_assured?: string | number | null;
+  premium_amount?: string | number | null;
+  premium_frequency?: string;
+  next_premium_date?: string | null;
+  grace_period_days?: number | null;
+  policy_status?: string;
+  notes?: string | null;
+  health_details?: Partial<HealthPolicyDetails> | null;
+  life_details?: Partial<LifePolicyDetails> | null;
+}
+
+export interface InsuranceDashboard {
+  total_policies: number;
+  active_policies: number;
+  total_health_cover: string;
+  total_life_cover: string;
+  annual_premium_commitment: string;
+  single_premium_total: string;
+  covered_members_count: number;
+  verified_policies: number;
+  review_due_policies: number;
+  unverified_policies: number;
+  conflicting_policies: number;
+  upcoming_premiums: InsurancePolicy[];
+  upcoming_renewals: InsurancePolicy[];
+}
+
+export interface PolicyPremium {
+  id: string;
+  policy_id: string;
+  due_date: string;
+  expected_amount: string;
+  actual_amount: string | null;
+  paid_date: string | null;
+  payment_status: string;
+  payment_method: string | null;
+  transaction_id: string | null;
+  bill_id: string | null;
+  receipt_document_id: string | null;
+  insurer_reference: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PolicyPremiumCreate {
+  due_date: string;
+  expected_amount: string | number;
+  actual_amount?: string | number | null;
+  paid_date?: string | null;
+  payment_status?: string;
+  payment_method?: string | null;
+  insurer_reference?: string | null;
+}
+
+export interface PremiumReconcileSuggestion {
+  premium_id: string;
+  policy_id: string;
+  policy_name: string;
+  provider: string;
+  due_date: string;
+  expected_amount: string;
+  transaction_id: string;
+  txn_date: string;
+  txn_amount: string;
+  txn_description: string;
+  confidence: number;
+  reason: string;
+}
+
+export interface PremiumReconcileResult {
+  auto_reconciled: PolicyPremium[];
+  suggestions: PremiumReconcileSuggestion[];
+}
+
+export interface PolicyDocument {
+  id: string;
+  policy_id: string;
+  document_type: string;
+  document_name: string;
+  content_type: string | null;
+  file_size: number | null;
+  issue_date: string | null;
+  expiry_date: string | null;
+  uploaded_at: string;
+  source: string;
+  verification_status: string;
+}
+
+export interface VerificationSummary {
+  total_policies: number;
+  verified: number;
+  recently_updated: number;
+  review_due: number;
+  unverified: number;
+  conflicting_data: number;
+  expired_information: number;
+  pending_events: PolicyVerificationEvent[];
 }
 
 export interface SmsSenderRule {

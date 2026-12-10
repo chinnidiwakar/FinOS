@@ -4,6 +4,16 @@ from api.models.bill_digest import BillDigest
 from api.models.connections import Connection
 from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
+from api.models.insurance import (
+    HealthPolicyDetails,
+    InsurancePolicy,
+    LifePolicyDetails,
+    PolicyDataSource,
+    PolicyDocument,
+    PolicyInsuredMember,
+    PolicyPremium,
+    PolicyVerificationEvent,
+)
 from api.models.mcp_oauth import McpOAuthClient, McpOAuthGrant
 from api.models.persons import Person
 from api.models.recurring import RecurringSeries
@@ -19,10 +29,18 @@ __all__ = [
     "Holding",
     "HoldingFlow",
     "HoldingValuation",
+    "HealthPolicyDetails",
+    "InsurancePolicy",
+    "LifePolicyDetails",
     "McpOAuthClient",
     "McpOAuthGrant",
     "Merchant",
     "Person",
+    "PolicyDataSource",
+    "PolicyDocument",
+    "PolicyInsuredMember",
+    "PolicyPremium",
+    "PolicyVerificationEvent",
     "RecurringSeries",
     "SmsSenderRule",
     "Transaction",
