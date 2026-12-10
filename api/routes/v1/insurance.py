@@ -177,6 +177,8 @@ async def generate_policy_premiums(
         db, person_id, policy, lookahead_days=lookahead_days
     )
     await db.commit()
+    for row in created:
+        await db.refresh(row)
     return [PolicyPremiumRead.model_validate(r) for r in created]
 
 
