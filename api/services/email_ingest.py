@@ -48,6 +48,7 @@ _POLL_QUERY = (
     "from:(alerts@hdfcbank.bank.in OR alerts@axis.bank.in OR AxisBank.Alerts@axis.bank.in"
     " OR statements@axis.bank.in OR cc.statements@axis.bank.in"
     " OR Emailstatements.cards@hdfcbank.bank.in"
+    " OR emailstatement@idbi.co.in"
     " OR estatement@yes.bank.in OR alerts@yes.bank.in"
     " OR credit_cards@icici.bank.in OR cards@icici.bank.in"
     " OR services@custcomm.icicibank.com OR services@customer.icici.bank.in"
@@ -486,10 +487,10 @@ async def _process_statement_attachment(
     filename: str,
     content: bytes,
     person_id: UUID,
-) -> tuple[str, int, str | None]:
+) -> tuple[str, int, str | None, str | None]:
     """
     Ingest a CC or bank-account statement PDF attachment.
-    Returns (status, inserted_count, last4).
+    Returns (status, inserted_count, last4, error_message).
     """
     from api.models.holdings import Holding
     from api.models.persons import Person
@@ -505,7 +506,7 @@ async def _process_statement_attachment(
     # current holdings with an old re-surfaced email — see CLAUDE.md).
     if bank == "cams":
         logger.info("email_ingest: CAMS CAS email received but ingestion is retired — skipping (person=%s)", person_id)
-        return "skipped", 0, None
+        return "skipped", 0, None, None
 
     # Check investment PDFs (MMTC-PAMP Gold/Silver invoice, Protean NPS statement)
     # before bank-account resolution, since they create/update their own holdings.
@@ -521,7 +522,7 @@ async def _process_statement_attachment(
             if inv is not None:
                 from sync.precious_metals_sync import sync_mmtc_pamp_invoice
                 res = await sync_mmtc_pamp_invoice(db, person_id, inv)
-                return ("inserted" if res["status"] != "duplicate" else "skipped"), (1 if res["status"] != "duplicate" else 0), None
+                return ("inserted" if res["status"] != "duplicate" else "skipped"), (1 if res["status"] != "duplicate" else 0), None, None
 
             from parsers.nps_statement_pdf import parse_protean_nps_pdf
             dob_pw = await get_dob(db, person_id)
@@ -536,7 +537,7 @@ async def _process_statement_attachment(
                 if nps_parsed is not None:
                     from sync.nps_sync import sync_nps_statement
                     res = await sync_nps_statement(db, person_id, nps_parsed)
-                    return "inserted", res["schemes_count"], res["pran_last4"]
+                    return "inserted", res["schemes_count"], res["pran_last4"], None
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -577,7 +578,7 @@ async def _process_statement_attachment(
             "email_ingest: unresolved account last4=%s bank=%s subject=%r msg=%s",
             last4, bank, subject[:80], msg_id,
         )
-        return ("unresolved_account" if last4 is not None else "skipped"), 0, last4
+        return ("unresolved_account" if last4 is not None else "skipped"), 0, last4, None
 
     dob = await get_dob(db, person_id)
     person = await db.get(Person, person_id)
@@ -613,17 +614,17 @@ async def _process_statement_attachment(
         except ValueError as exc:
             last_error = exc
             continue
-        return ("inserted" if inserted > 0 else "skipped"), inserted, last4
+        return ("inserted" if inserted > 0 else "skipped"), inserted, last4, None
 
     if last_error is not None:
         logger.info("email_ingest: statement parse failed for '%s': %s", filename, last_error)
-        return "error", 0, last4
+        return "error", 0, last4, str(last_error)[:500]
 
     logger.info(
         "email_ingest: no unlock data for person_id=%s bank=%s — statement skipped (set DOB in Settings)",
         person_id, bank,
     )
-    return "skipped", 0, last4
+    return "skipped", 0, last4, "Missing DOB or statement unlock password in Settings"
 
 
 async def process_message(
@@ -685,6 +686,7 @@ async def process_message(
     amount: Decimal | None = None
     direction: str | None = None
     txn_ref: str | None = None
+    error_msg: str | None = None
 
     try:
         if _is_bill_notification_sender(sender):
@@ -697,15 +699,18 @@ async def process_message(
         elif statement_attachments:
             bank = _bank_from_sender(sender)
             for filename, content in statement_attachments:
-                att_status, att_inserted, att_last4 = await _process_statement_attachment(
+                att_status, att_inserted, att_last4, att_err = await _process_statement_attachment(
                     db, msg_id, sender, subject, filename, content, person_id
                 )
                 if att_inserted > 0:
                     status = att_status
                     last4 = att_last4
+                    error_msg = None
                 elif status == "skipped":
                     status = att_status
                     last4 = att_last4
+                    if att_err:
+                        error_msg = att_err
         else:
             status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
                 db, gmail_client, msg_id, raw, sender, subject, received_at, person_id
@@ -730,8 +735,8 @@ async def process_message(
         await gmail_client.add_label(msg_id, ERROR_LABEL)
         return "error"
 
-    await _record(db, msg_id, person_id, status, txn_id=txn_id, received_at=received_at,
-                  sender=sender, subject=subject)
+    await _record(db, msg_id, person_id, status, txn_id=txn_id, error=error_msg,
+                  received_at=received_at, sender=sender, subject=subject)
     await record_event(
         db,
         channel="email",
@@ -745,6 +750,7 @@ async def process_message(
         amount=amount,
         direction=direction,
         txn_ref=txn_ref,
+        error=error_msg,
         txn_id=txn_id,
         external_id=msg_id,
         received_at=received_at,
@@ -821,7 +827,7 @@ async def reconcile_message(
         status = "skipped"
         last4: str | None = None
         for filename, content in statement_attachments:
-            att_status, att_inserted, att_last4 = await _process_statement_attachment(
+            att_status, att_inserted, att_last4, _ = await _process_statement_attachment(
                 db, msg_id, sender, subject, filename, content, person_id,
             )
             if att_inserted > 0:

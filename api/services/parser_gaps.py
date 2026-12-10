@@ -79,6 +79,16 @@ def annotate(
             txn_signal=signal_str,
         )
 
+    # Statement-delivery addresses (e.g. estatement@yes.bank.in) carry PDF
+    # attachments, not transaction-alert bodies — parse_email() is never meant
+    # to parse them, so flagging them as "Format changed" is a false positive.
+    if channel == "email" and any(k in sender.lower() for k in ("estatement@", "emailstatement@", "statements@")):
+        return GapAnnotation(
+            parser_candidate=False,
+            classification="noise",
+            txn_signal=signal_str,
+        )
+
     if channel != "email":
         # SMS gaps: for now just mark unrouted; SMS has its own parser
         return GapAnnotation(
