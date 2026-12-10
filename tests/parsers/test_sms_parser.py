@@ -456,3 +456,26 @@ def test_yes_bank_payment_received_sms():
     assert r.direction == "credit"
     assert r.txn_type.value == "cc_payment"
     assert r.amount == Decimal("14011.95")
+
+
+def test_hdfc_savings_upi_debit_zerodha_sms():
+    sms = (
+        "Sent Rs.5000.00\n"
+        "From HDFC Bank A/C *6816\n"
+        "To NSE ZERODHA COINS\n"
+        "On 10/12/26\n"
+        "Ref 104677989715\n"
+        "Not You?\n"
+        "Call 18002586161/SMS BLOCK UPI to 7308080808"
+    )
+    r = parse_sms(sms, "JD-HDFCBK-S", datetime(2026, 12, 10, 16, 0, 0))
+    assert r is not None
+    assert r.bank == "hdfc"
+    assert r.account_kind == "savings"
+    assert r.account_last4 == "6816"
+    assert r.direction == "debit"
+    assert r.txn_type.value == "investment"
+    assert r.amount == Decimal("5000.00")
+    assert r.txn_date == date(2026, 12, 10)
+    assert r.merchant == "NSE ZERODHA COINS"
+    assert r.txn_ref == "104677989715"

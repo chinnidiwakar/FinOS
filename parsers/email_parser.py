@@ -351,6 +351,38 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             description_raw=desc,
         )
 
+    # Savings UPI VPA debit:
+    #   Subject: "❗  You have done a UPI txn. Check details!"
+    #   Body: "Rs.5000.00 is debited from your account ending 6816 towards VPA
+    #          *****************.brk@validhdfc (NSE ZERODHA COINS) on 10-12-26.
+    #          UPI transaction reference no.: 104677989715."
+    m = re.search(
+        r"Rs\.?([\d,]+(?:\.\d+)?)\s+is\s+debited\s+from\s+your\s+account\s+ending\s+(\d{4})"
+        r"\s+towards\s+VPA\s+([\w.*@-]+)\s+\(([^)]+)\)\s+on\s+([\d\-]+)\.",
+        body, re.I | re.S,
+    )
+    if m:
+        amt = _parse_amount(m.group(1))
+        if amt is None:
+            return None
+        last4 = m.group(2)
+        vpa = m.group(3)
+        payee = m.group(4).strip()
+        dt = _parse_date(m.group(5), received_at)
+        ref_m = re.search(r"UPI\s+transaction\s+reference\s+no\.?:\s*(\d+)", body, re.I)
+        txn_ref = ref_m.group(1) if ref_m else extract_reference_value(body)
+        merchant = payee or vpa
+        txn_type = TxnType.investment if "zerodha" in merchant.lower() else TxnType.standard
+        desc = f"UPI {merchant} - HDFC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
+        return ParsedEmail(
+            amount=amt, txn_type=txn_type, direction="debit",
+            txn_date=dt, account_last4=last4, account_kind="savings",
+            bank="hdfc", merchant=merchant, txn_ref=txn_ref,
+            description_raw=desc,
+        )
+
     # Savings account-to-account UPI debit (no card/VPA involved):
     #   "Rs.100000.00 has been debited from account 2087 to account 0051 on 20-05-26."
     # The counterparty's account number doesn't identify a merchant, so it's

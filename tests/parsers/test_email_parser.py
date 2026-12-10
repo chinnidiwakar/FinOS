@@ -887,3 +887,28 @@ def test_real_icici_and_yes_eml_clean_descriptions():
         assert r is not None
         assert r.merchant == "UPI_VAISHNAVI TIFFINS"
         assert r.description_raw == "UPI_VAISHNAVI TIFFINS - YES BANK CC ••5236"
+
+
+def test_hdfc_savings_upi_vpa_debit_zerodha_email():
+    body = (
+        "Dear Customer, Greetings from HDFC Bank! "
+        "Rs.5000.00 is debited from your account ending 6816 towards VPA "
+        "*****************.brk@validhdfc (NSE ZERODHA COINS) on 10-12-26. "
+        "UPI transaction reference no.: 104677989715."
+    )
+    r = parse_email(
+        body,
+        "HDFC Bank InstaAlerts <alerts@hdfcbank.bank.in>",
+        "You have done a UPI txn. Check details!",
+        datetime(2026, 12, 10, 16, 0, 0),
+    )
+    assert r is not None
+    assert r.bank == "hdfc"
+    assert r.account_kind == "savings"
+    assert r.account_last4 == "6816"
+    assert r.direction == "debit"
+    assert r.txn_type.value == "investment"
+    assert r.amount == Decimal("5000.00")
+    assert r.txn_date == date(2026, 12, 10)
+    assert r.merchant == "NSE ZERODHA COINS"
+    assert r.txn_ref == "104677989715"

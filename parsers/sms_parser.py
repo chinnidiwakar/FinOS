@@ -123,8 +123,8 @@ def _date(s: str, received_at: datetime) -> date:
     m = re.match(r"(\d{2})-([A-Z]{3})-(\d{2})", s.upper())
     if m and m[2] in _MONTH_ABB:
         return date(2000 + int(m[3]), _MONTH_ABB[m[2]], int(m[1]))
-    # DD-MM-YY e.g. 03-06-25
-    m = re.match(r"(\d{2})-(\d{2})-(\d{2})$", s)
+    # DD-MM-YY or DD/MM/YY e.g. 03-06-25 or 10/12/26
+    m = re.match(r"(\d{2})[-/](\d{2})[-/](\d{2})$", s)
     if m:
         return date(2000 + int(m[3]), int(m[2]), int(m[1]))
     # DD-MM (no year) — infer year from received_at
@@ -145,7 +145,7 @@ def _date(s: str, received_at: datetime) -> date:
 def _classify(merchant: str | None, narration: str) -> TxnType:
     """Assign txn_type from merchant/narration keywords."""
     text = f"{merchant or ''} {narration}".lower()
-    if any(k in text for k in ["groww", "nach", "ach-dr", "sip", "invest", "mutual fund", "indmoney", "gullak"]):
+    if any(k in text for k in ["groww", "nach", "ach-dr", "sip", "invest", "mutual fund", "indmoney", "gullak", "zerodha"]):
         return TxnType.investment
     if any(k in text for k in ["cred club", "credit card payment", "cc payment"]):
         return TxnType.cc_payment
@@ -299,6 +299,30 @@ def _parse_hdfc(raw: str, received_at: datetime) -> ParsedSMS | None:
             account_last4=m[2], account_kind="savings", bank="hdfc",
             merchant=None, txn_ref=txn_ref, description_raw=raw,
             available_balance=_extract_savings_balance(t),
+        )
+
+    # 6. Savings UPI debit —
+    #    "Sent Rs.5000.00\nFrom HDFC Bank A/C *6816\nTo NSE ZERODHA COINS\nOn 10/12/26\nRef 104677989715\nNot You?..."
+    m = re.search(
+        r"Sent Rs\.?\s*([\d,]+(?:\.\d+)?)\s+From HDFC Bank A/C\s*\*?(\d{4})\s+To\s+(.+?)\s+On\s+(\d{2}/\d{2}/\d{2,4})\s+Ref\s+(\d+)",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        merchant = m[3].strip()
+        return ParsedSMS(
+            amount=a,
+            txn_type=_classify(merchant, t),
+            direction="debit",
+            txn_date=_date(m[4], received_at),
+            account_last4=m[2],
+            account_kind="savings",
+            bank="hdfc",
+            merchant=merchant,
+            txn_ref=m[5],
+            description_raw=raw,
         )
 
     return None
