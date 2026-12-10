@@ -65,7 +65,7 @@ async def get_premium_for_person(
         .where(
             PolicyPremium.id == premium_id,
             InsurancePolicy.person_id == person_id,
-            InsurancePolicy.deleted_at.is_(None),
+            InsurancePolicy.is_deleted.is_(False),
         )
     )
     row = res.first()
@@ -115,7 +115,7 @@ async def generate_premium_occurrences(
     today: date | None = None,
 ) -> list[PolicyPremium]:
     """Idempotently create upcoming premium occurrences + Bills entries for an active policy."""
-    if policy.policy_status != "active" or policy.deleted_at is not None:
+    if policy.policy_status != "active" or policy.is_deleted:
         return []
     if policy.premium_amount is None or policy.premium_amount <= 0 or policy.next_premium_date is None:
         return []
@@ -279,7 +279,7 @@ async def run_insurance_premiums_job() -> None:
                 policies_res = await db.execute(
                     select(InsurancePolicy).where(
                         InsurancePolicy.person_id == person.id,
-                        InsurancePolicy.deleted_at.is_(None),
+                        InsurancePolicy.is_deleted.is_(False),
                         InsurancePolicy.policy_status == "active",
                     )
                 )

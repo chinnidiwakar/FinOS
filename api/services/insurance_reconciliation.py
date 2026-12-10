@@ -76,7 +76,7 @@ async def suggest_or_reconcile_premiums(
         .join(InsurancePolicy, PolicyPremium.policy_id == InsurancePolicy.id)
         .where(
             InsurancePolicy.person_id == person_id,
-            InsurancePolicy.deleted_at.is_(None),
+            InsurancePolicy.is_deleted.is_(False),
             PolicyPremium.payment_status.in_(("upcoming", "due", "overdue")),
             PolicyPremium.transaction_id.is_(None),
         )

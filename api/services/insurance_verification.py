@@ -69,7 +69,7 @@ async def get_verification_summary(db: AsyncSession, person_id: UUID) -> Verific
         .join(InsurancePolicy, PolicyVerificationEvent.policy_id == InsurancePolicy.id)
         .where(
             InsurancePolicy.person_id == person_id,
-            InsurancePolicy.deleted_at.is_(None),
+            InsurancePolicy.is_deleted.is_(False),
             PolicyVerificationEvent.confirmed_at.is_(None),
             PolicyVerificationEvent.verification_status.in_(
                 ("review_due", "conflicting_data", "recently_updated", "unverified")
@@ -101,7 +101,7 @@ async def _get_event_for_person(
         .where(
             PolicyVerificationEvent.id == event_id,
             InsurancePolicy.person_id == person_id,
-            InsurancePolicy.deleted_at.is_(None),
+            InsurancePolicy.is_deleted.is_(False),
         )
     )
     row = res.first()

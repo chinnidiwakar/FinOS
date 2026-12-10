@@ -67,7 +67,7 @@ async def get_document_for_person(
         .where(
             PolicyDocument.id == doc_id,
             InsurancePolicy.person_id == person_id,
-            InsurancePolicy.deleted_at.is_(None),
+            InsurancePolicy.is_deleted.is_(False),
         )
     )
     row = res.first()
