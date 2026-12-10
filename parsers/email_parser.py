@@ -262,13 +262,17 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         payee   = m.group(4).strip()
         dt      = _parse_date(m.group(5), received_at)
         txn_ref = extract_reference_value(body)
+        merchant = payee or vpa
+        desc = f"UPI {merchant} ({vpa}) - HDFC CC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="debit",
             txn_date=dt, account_last4=last4, account_kind="cc",
             bank="hdfc",
-            merchant=payee or vpa,
+            merchant=merchant,
             txn_ref=txn_ref,
-            description_raw=body,
+            description_raw=desc,
         )
 
     # CC UPI debit - variant B: has been debited ... Paid to <vpa> Date: <date>
@@ -286,13 +290,16 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         vpa     = m.group(3)
         dt      = _parse_date(m.group(4).strip(), received_at)
         txn_ref = extract_reference_value(body)
+        desc = f"UPI {vpa} - HDFC CC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="debit",
             txn_date=dt, account_last4=last4, account_kind="cc",
             bank="hdfc",
             merchant=vpa,
             txn_ref=txn_ref,
-            description_raw=body,
+            description_raw=desc,
         )
 
     # CC UPI debit - variant C: has been debited ... to <vpa> [WWW MERCHANT] on <date>
@@ -309,13 +316,16 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         vpa     = m.group(3)
         dt      = _parse_date(m.group(4).strip(), received_at)
         txn_ref = extract_reference_value(body)
+        desc = f"UPI {vpa} - HDFC CC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="debit",
             txn_date=dt, account_last4=last4, account_kind="cc",
             bank="hdfc",
             merchant=vpa,
             txn_ref=txn_ref,
-            description_raw=body,
+            description_raw=desc,
         )
 
     # CC UPI credit (reverse)
@@ -328,13 +338,17 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         amt = _parse_amount(m.group(1))
         if amt is None:
             return None
+        last4   = m.group(2)
         dt      = _parse_date(m.group(3), received_at)
         txn_ref = extract_reference_value(body)
+        desc = f"UPI Credit - HDFC CC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="credit",
-            txn_date=dt, account_last4=m.group(2), account_kind="cc",
+            txn_date=dt, account_last4=last4, account_kind="cc",
             bank="hdfc", merchant=None, txn_ref=txn_ref,
-            description_raw=body,
+            description_raw=desc,
         )
 
     # Savings account-to-account UPI debit (no card/VPA involved):
@@ -354,11 +368,14 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         other_acct = m.group(3)
         dt         = _parse_date(m.group(4), received_at)
         txn_ref    = extract_reference_value(body)
+        desc = f"UPI Transfer to Account {other_acct} - HDFC ••{last4}"
+        if txn_ref:
+            desc = f"{desc} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="debit",
             txn_date=dt, account_last4=last4, account_kind="savings",
             bank="hdfc", merchant=f"Account {other_acct}", txn_ref=txn_ref,
-            description_raw=body,
+            description_raw=desc,
         )
 
     # Savings UPI credit:
@@ -383,11 +400,13 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         sender   = m.group(4).strip()
         vpa      = m.group(5)
         txn_ref  = m.group(6)
+        merchant = sender or vpa
+        desc = f"UPI Credit from {merchant} ({vpa}) - HDFC ••{last4} - Ref: {txn_ref}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="credit",
             txn_date=dt, account_last4=last4, account_kind="savings",
-            bank="hdfc", merchant=sender or vpa, txn_ref=txn_ref,
-            description_raw=body,
+            bank="hdfc", merchant=merchant, txn_ref=txn_ref,
+            description_raw=desc,
         )
 
     return None
@@ -427,11 +446,14 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             m_date = re.search(r"Date\s*[&amp;:]*\s*Time\s*[:\-]?\s*([\d\-]+)", body, re.I)
             dt = _parse_date(m_date.group(1) if m_date else "", received_at)
             txn_ref = extract_reference_value(body)
+            desc = f"{merchant} - Axis CC ••{last4}" if merchant else f"Axis CC ••{last4} Spend"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="axis", merchant=merchant, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # Savings debit: subject "INR {amt} was debited from your A/c no. XX{last4}"
@@ -443,11 +465,13 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             m_date = re.search(r"Date\s*[&amp;:]*\s*Time\s*[:\-]?\s*([\d\-]+)", body, re.I)
             dt = _parse_date(m_date.group(1) if m_date else "", received_at)
             txn_ref = extract_reference_value(body)
+            m_info = re.search(r"Transaction\s+Info\s*[:\-]?\s*(\S+)", body, re.I)
+            desc = m_info.group(1).strip() if m_info else f"Axis ••{last4} Debit"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="savings",
                 bank="axis", merchant=None, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # Savings credit: subject "INR {amt} was credited to your A/c no. XX{last4}"
@@ -459,11 +483,13 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             m_date = re.search(r"Date\s*[&amp;:]*\s*Time\s*[:\-]?\s*([\d\-]+)", body, re.I)
             dt = _parse_date(m_date.group(1) if m_date else "", received_at)
             txn_ref = extract_reference_value(body)
+            m_info = re.search(r"Transaction\s+Info\s*[:\-]?\s*(\S+)", body, re.I)
+            desc = m_info.group(1).strip() if m_info else f"Axis ••{last4} Credit"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="credit",
                 txn_date=dt, account_last4=last4, account_kind="savings",
                 bank="axis", merchant=None, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # Burgundy/body-based savings alert:
@@ -472,7 +498,7 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
     #             07:43:07 IST by ACH-DR-Groww-0000DMK747BGW"
     m_bdy = re.search(
         r"A/c\s+no\.\s+XX(\d{4})\s+has\s+been\s+(debited|credited)\s+with\s+INR\s+([\d,]+(?:\.\d+)?)"
-        r"\s+on\s+([\d\-]+)",
+        r"\s+on\s+([\d\-]+)(?:\s+[\d:]+\s*(?:IST)?)?(?:\s+by\s+(\S+?)\.)?",
         body, re.I
     )
     if m_bdy:
@@ -480,13 +506,15 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         direction = "debit" if m_bdy.group(2).lower() == "debited" else "credit"
         amt       = _parse_amount(m_bdy.group(3))
         dt        = _parse_date(m_bdy.group(4), received_at)
+        narration = (m_bdy.group(5) or "").strip()
         txn_ref   = extract_reference_value(body)
         if amt:
+            desc = narration or f"Axis ••{last4} {direction.title()}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction=direction,
                 txn_date=dt, account_last4=last4, account_kind="savings",
                 bank="axis", merchant=None, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # NEFT/RTGS credit/debit (sender may be AxisBank.Alerts@axis.bank.in)
@@ -516,11 +544,12 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             m_date = re.search(r"on\s+([A-Za-z]+\s+\d{1,2},?\s+\d{4})", body, re.I)
             dt = _parse_date(m_date.group(1) if m_date else "", received_at)
             txn_ref = extract_reference_value(txn_ref_raw) or extract_reference_value(body)
+            desc = f"NEFT {direction.title()} - Ref: {txn_ref or txn_ref_raw}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction=direction,
                 txn_date=dt, account_last4=last4, account_kind="savings",
                 bank="axis", merchant=None, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # Internal Fund Transfer (dividend/interest payouts routed to the account):
@@ -545,11 +574,14 @@ def _parse_axis(body: str, subject: str, received_at: datetime) -> ParsedEmail |
             if m_src:
                 merchant = m_src.group(1).strip()
             txn_ref = extract_reference_value(m.group(3)) or extract_reference_value(body)
+            desc = f"{merchant or 'Internal Fund Transfer'} - Axis ••{last4}"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="credit",
                 txn_date=_parse_date(body, received_at), account_last4=last4, account_kind="savings",
                 bank="axis", merchant=merchant, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     return None
@@ -586,11 +618,14 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
             merchant = m_merch.group(1).strip()
         txn_ref = extract_reference_value(body)
         if amt:
+            desc = f"{merchant} - ICICI CC ••{last4}" if merchant else f"ICICI CC ••{last4} Spend"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="icici", merchant=merchant, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # CC purchase in foreign currency (forex swipe) — same shape as the INR
@@ -609,17 +644,19 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
         last4   = m.group(1)
         amt     = _parse_amount(m.group(2))
         dt      = _parse_date(m.group(3), received_at)
-        merchant = "[USD]"
+        raw_merch = None
         m_merch = re.search(r"\bInfo\s*:\s*([^<\r\n]{2,80}?)(?:\.(?:\s|\Z)|<|\Z)", body, re.I | re.S)
         if m_merch:
-            merchant = f"[USD] {m_merch.group(1).strip()}"
+            raw_merch = m_merch.group(1).strip()
+        merchant = f"[USD] {raw_merch}" if raw_merch else "[USD]"
         txn_ref = extract_reference_value(body)
         if amt:
+            desc = f"[USD {m.group(2).replace(',', '').strip()}] {raw_merch or 'Forex Spend'} - ICICI CC ••{last4}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="icici", merchant=merchant, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     # Standing Instruction — successfully processed (past, real transaction):
@@ -647,7 +684,7 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
                 amount=amt, txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="icici", merchant=merchant, txn_ref=None,
-                description_raw=body,
+                description_raw=f"{merchant} (Standing Instruction) - ICICI CC ••{last4}",
             )
 
     # Standing Instruction — upcoming/not-yet-processed notice. Skip: this is a
@@ -670,11 +707,14 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
         dt    = _parse_date(m.group(3), received_at)
         txn_ref = extract_reference_value(body)
         if amt:
+            desc = f"Payment received - ICICI CC ••{last4}"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=amt, txn_type=TxnType.cc_payment, direction="credit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="icici", merchant=None, txn_ref=txn_ref,
-                description_raw=body,
+                description_raw=desc,
             )
 
     return None
@@ -700,7 +740,10 @@ def _parse_yes(body: str, subject: str, received_at: datetime) -> ParsedEmail | 
         dt = _parse_date(m.group(5), received_at)
         if fx_amt and fx_amt > 0:
             is_forex = ccy != "INR"
-            desc = f"[{ccy} {amt_str}] {body}" if is_forex else body
+            txn_ref = extract_reference_value(body)
+            desc = f"[{ccy} {amt_str}] {merchant} - YES BANK CC ••{last4}" if is_forex else f"{merchant} - YES BANK CC ••{last4}"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=Decimal("0.00") if is_forex else fx_amt,
                 txn_type=TxnType.standard,
@@ -710,7 +753,7 @@ def _parse_yes(body: str, subject: str, received_at: datetime) -> ParsedEmail | 
                 account_kind="cc",
                 bank="yes",
                 merchant=merchant,
-                txn_ref=extract_reference_value(body),
+                txn_ref=txn_ref,
                 description_raw=desc,
             )
 
@@ -722,17 +765,22 @@ def _parse_yes(body: str, subject: str, received_at: datetime) -> ParsedEmail | 
     if m:
         amt = _parse_amount(m.group(1))
         if amt and amt > 0:
+            last4 = m.group(2)
+            txn_ref = extract_reference_value(body)
+            desc = f"Payment received - YES BANK CC ••{last4}"
+            if txn_ref:
+                desc = f"{desc} - Ref: {txn_ref}"
             return ParsedEmail(
                 amount=amt,
                 txn_type=TxnType.cc_payment,
                 direction="credit",
                 txn_date=received_at.date(),
-                account_last4=m.group(2),
+                account_last4=last4,
                 account_kind="cc",
                 bank="yes",
                 merchant=None,
-                txn_ref=extract_reference_value(body),
-                description_raw=body,
+                txn_ref=txn_ref,
+                description_raw=desc,
             )
 
     return None

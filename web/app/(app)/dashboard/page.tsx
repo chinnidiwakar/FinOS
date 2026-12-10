@@ -264,12 +264,16 @@ export default async function DashboardPage() {
               {summary.recent_transactions.map((t) => {
                 const amt = parseFloat(t.amount);
                 const cat = t.user_category ?? t.category;
+                const fx = /^\[([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\]\s*(.*)$/.exec(t.description_raw);
+                const cleanDesc = fx ? (fx[3] || t.description_raw) : t.description_raw;
+                const title = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : cleanDesc;
+                const amtLabel = fx && amt === 0 ? `${fx[2]} ${fx[1]}` : `${amt < 0 ? "−" : "+"}${formatINR(amt)}`;
                 return (
                   <div key={t.id} className="p-4 space-y-2">
                     <div className="flex items-start justify-between gap-3">
-                      <p className="text-sm truncate min-w-0" title={t.description_raw}>{t.description_raw}</p>
-                      <span className={`shrink-0 font-mono font-medium ${amountColorClass(amt, t.txn_type)}`}>
-                        {amt < 0 ? "−" : "+"}{formatINR(amt)}
+                      <p className="text-sm truncate min-w-0" title={t.description_raw}>{title}</p>
+                      <span className={`shrink-0 font-mono font-medium ${fx && amt === 0 ? "text-amber-600 dark:text-amber-400" : amountColorClass(amt, t.txn_type)}`}>
+                        {amtLabel}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
@@ -298,13 +302,17 @@ export default async function DashboardPage() {
                 {summary.recent_transactions.map((t) => {
                   const amt = parseFloat(t.amount);
                   const cat = t.user_category ?? t.category;
+                  const fx = /^\[([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\]\s*(.*)$/.exec(t.description_raw);
+                  const cleanDesc = fx ? (fx[3] || t.description_raw) : t.description_raw;
+                  const title = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : cleanDesc;
+                  const amtLabel = fx && amt === 0 ? `${fx[2]} ${fx[1]}` : `${amt < 0 ? "−" : "+"}${formatINR(amt)}`;
                   return (
                     <tr key={t.id} className="border-b last:border-0 hover:bg-muted/20">
                       <td className="px-6 py-3 text-muted-foreground whitespace-nowrap text-xs">
                         {formatDate(t.txn_date)}
                       </td>
                       <td className="px-6 py-3 max-w-xs">
-                        <p className="truncate" title={t.description_raw}>{t.description_raw}</p>
+                        <p className="truncate" title={t.description_raw}>{title}</p>
                         {(t.txn_type === "transfer" || t.txn_type === "cc_payment" || t.observation_count > 1) && (
                           <div className="flex flex-wrap gap-1 mt-1">
                             {t.txn_type === "transfer" && (
@@ -332,8 +340,8 @@ export default async function DashboardPage() {
                           <span className="text-muted-foreground text-xs">—</span>
                         )}
                       </td>
-                      <td className={`px-6 py-3 text-right font-mono font-medium ${amountColorClass(amt, t.txn_type)}`}>
-                        {amt < 0 ? "−" : "+"}{formatINR(amt)}
+                      <td className={`px-6 py-3 text-right font-mono font-medium ${fx && amt === 0 ? "text-amber-600 dark:text-amber-400" : amountColorClass(amt, t.txn_type)}`}>
+                        {amtLabel}
                       </td>
                     </tr>
                   );

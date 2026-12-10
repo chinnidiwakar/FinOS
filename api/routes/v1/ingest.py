@@ -656,31 +656,141 @@ async def dismiss_unknown_account(
 
 class ReconcileRequest(BaseModel):
     last4: str | None = None  # omit to reconcile this person's entire backlog
+    limit: int = 25
+    offset: int = 0
+    days: int | None = None
+    include_sms: bool = True
 
 
 class ReconcileResponse(BaseModel):
     recovered: int       # inserted | merged | duplicate
     still_skipped: int
     errors: int
+    remaining: int = 0
+    sms_recovered: int = 0
+
+
+async def _reconcile_sms(
+    db: DB,
+    person_id: UUID,
+    *,
+    last4: str | None = None,
+    days: int | None = None,
+) -> int:
+    """Replay skipped/unresolved/error SMS rows for this person."""
+    date_filter = "AND received_at >= now() - make_interval(days => :days)" if days else ""
+    params: dict = {"pid": str(person_id)}
+    if days:
+        params["days"] = days
+
+    rows = (await db.execute(
+        text(f"""
+            SELECT id, sender, raw_body, received_at
+            FROM ingest_events
+            WHERE channel = 'sms'
+              AND status IN ('skipped', 'unresolved_account', 'error')
+              AND raw_body IS NOT NULL AND raw_body != ''
+              AND (person_id = :pid OR person_id IS NULL)
+              {date_filter}
+            ORDER BY received_at DESC
+            LIMIT 500
+        """),
+        params,
+    )).mappings().all()
+
+    recovered = 0
+    for row in rows:
+        raw = row["raw_body"]
+        sender = row["sender"] or ""
+        received_at = row["received_at"] or datetime.utcnow()
+        parsed = parse_sms(raw, sender, received_at)
+        if parsed is None:
+            continue
+        if last4 and parsed.account_last4 != last4:
+            continue
+        account_id = await resolve_account(
+            db, parsed.account_last4, parsed.account_kind,
+            person_id=person_id,
+            institution=parsed.bank if not parsed.account_last4 else None,
+        )
+        if account_id is None:
+            continue
+        holding = await db.get(Holding, account_id)
+        if not holding:
+            continue
+
+        signed = -parsed.amount if parsed.direction == "debit" else parsed.amount
+        candidate = Candidate(
+            account_id=account_id,
+            person_id=holding.person_id,
+            txn_date=parsed.txn_date,
+            amount=signed,
+            description_raw=parsed.description_raw,
+            source="sms",
+            txn_type=parsed.txn_type,
+            txn_ref=parsed.txn_ref,
+            merchant_clean=parsed.merchant,
+            txn_time=received_at.time(),
+        )
+        txn_id, status = await match_or_insert(db, candidate)
+        await db.commit()
+        if status == "inserted" and txn_id:
+            try:
+                await apply_rules_to_txn(db, txn_id, holding.person_id)
+            except Exception:
+                pass
+            try:
+                await reconcile_bills(db, holding.person_id)
+            except Exception:
+                pass
+        await db.execute(
+            text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
+            {"status": status, "eid": str(row["id"])},
+        )
+        await db.commit()
+        if status in ("inserted", "merged", "duplicate"):
+            recovered += 1
+    return recovered
 
 
 @router.post("/reconcile", response_model=ReconcileResponse)
 async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> ReconcileResponse:
     """
-    Re-run this person's email ingest backlog (skipped/unresolved_account/error).
-    Gmail already labels these messages 'processed', so the live poller never
-    retries them — this is the only way to recover them, e.g. after adding a
-    previously-unmatched account or shipping a parser fix.
+    Re-run this person's email + SMS ingest backlog (skipped/unresolved_account/error)
+    in small batches so large backlogs never hit HTTP proxy timeouts.
     """
+    sms_recovered = 0
+    if body.include_sms and body.offset == 0:
+        sms_recovered = await _reconcile_sms(db, person_id, last4=body.last4, days=body.days)
+
     conns = [c for c in await connections_repo.list_for_person(db, person_id)
              if c.provider == "google" and c.status == "active"]
     if not conns:
+        if body.include_sms:
+            return ReconcileResponse(
+                recovered=sms_recovered,
+                still_skipped=0,
+                errors=0,
+                remaining=0,
+                sms_recovered=sms_recovered,
+            )
         raise HTTPException(status_code=424, detail="No active Gmail connection — connect Gmail first")
 
     gmail_client = build_client_for_connection(conns[0])
-    counts = await reconcile_unresolved(db, gmail_client, person_id, last4=body.last4)
+    counts, remaining = await reconcile_unresolved(
+        db,
+        gmail_client,
+        person_id,
+        last4=body.last4,
+        limit=max(1, min(body.limit, 100)),
+        offset=max(0, body.offset),
+        days=body.days,
+    )
+    email_recovered = counts.get("inserted", 0) + counts.get("merged", 0) + counts.get("duplicate", 0)
     return ReconcileResponse(
-        recovered=counts.get("inserted", 0) + counts.get("merged", 0) + counts.get("duplicate", 0),
+        recovered=email_recovered + sms_recovered,
         still_skipped=counts.get("skipped", 0),
         errors=counts.get("error", 0) + counts.get("unresolved_account", 0),
+        remaining=remaining,
+        sms_recovered=sms_recovered,
     )

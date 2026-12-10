@@ -127,7 +127,7 @@ function DetailPanel({ t, usedCategories, counterparties, onCollapse, onNoteChan
       {/* Raw description */}
       <div>
         <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Full description</p>
-        <p className="text-sm break-all text-foreground/80">{t.description_raw}</p>
+        <p className="text-sm break-words text-foreground/80">{t.description_raw}</p>
         {meta.length > 0 && (
           <p className="text-xs text-muted-foreground mt-1">{meta.join(" · ")}</p>
         )}
@@ -182,7 +182,9 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
   const fx = parseForex(t.description_raw);
-  const displayDesc = fx ? fx.cleanDesc : t.description_raw;
+  const rawDesc = fx ? fx.cleanDesc : t.description_raw;
+  const primaryDesc = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : rawDesc;
+  const secondaryDesc = primaryDesc !== rawDesc ? rawDesc : (t.merchant_clean && t.merchant_clean !== rawDesc ? t.merchant_clean : null);
 
   return (
     <div>
@@ -190,9 +192,9 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
       <div className="p-4 space-y-2">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm truncate">{displayDesc}</p>
-            {t.merchant_clean && t.merchant_clean !== displayDesc && (
-              <p className="text-xs text-muted-foreground truncate">{t.merchant_clean}</p>
+            <p className="text-sm truncate">{primaryDesc}</p>
+            {secondaryDesc && (
+              <p className="text-xs text-muted-foreground truncate">{secondaryDesc}</p>
             )}
           </div>
           <div className="shrink-0 text-sm">
@@ -289,7 +291,9 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
   const fx = parseForex(t.description_raw);
-  const displayDesc = fx ? fx.cleanDesc : t.description_raw;
+  const rawDesc = fx ? fx.cleanDesc : t.description_raw;
+  const primaryDesc = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : rawDesc;
+  const secondaryDesc = primaryDesc !== rawDesc ? rawDesc : (t.merchant_clean && t.merchant_clean !== rawDesc ? t.merchant_clean : null);
 
   return (
     <>
@@ -309,9 +313,9 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
         </td>
 
         <td className="px-4 py-3 max-w-xs">
-          <p className="truncate" title={t.description_raw}>{displayDesc}</p>
-          {t.merchant_clean && t.merchant_clean !== displayDesc && (
-            <p className="text-xs text-muted-foreground truncate">{t.merchant_clean}</p>
+          <p className="truncate" title={t.description_raw}>{primaryDesc}</p>
+          {secondaryDesc && (
+            <p className="text-xs text-muted-foreground truncate">{secondaryDesc}</p>
           )}
           {currentNote && (
             <p className="text-xs text-muted-foreground italic truncate mt-0.5">📝 {currentNote}</p>

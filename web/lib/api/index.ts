@@ -236,10 +236,16 @@ export function buildApi(options?: { sessionCookie?: string }) {
           method: "POST",
           body: JSON.stringify({ bank, last4 }),
         }),
-      reconcile: (last4?: string) =>
+      reconcile: (opts?: { last4?: string; limit?: number; offset?: number; days?: number; include_sms?: boolean }) =>
         f<ReconcileResult>("/ingest/reconcile", {
           method: "POST",
-          body: JSON.stringify({ last4: last4 ?? null }),
+          body: JSON.stringify({
+            last4: opts?.last4 ?? null,
+            limit: opts?.limit ?? 25,
+            offset: opts?.offset ?? 0,
+            days: opts?.days ?? null,
+            include_sms: opts?.include_sms ?? true,
+          }),
         }),
       smsSenders: {
         list: () => f<SmsSenderRule[]>("/ingest/sms/senders/manage"),
@@ -446,6 +452,8 @@ export interface ReconcileResult {
   recovered: number;
   still_skipped: number;
   errors: number;
+  remaining: number;
+  sms_recovered: number;
 }
 
 export interface SmsSenderRule {

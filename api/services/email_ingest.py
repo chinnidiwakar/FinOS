@@ -56,7 +56,7 @@ _POLL_QUERY = (
     " OR scapiacards@federalbank.co.in"
     " OR donotreply@camsonline.com"
     " OR no-reply@amazonpay.in OR ebill@airtel.com OR update@airtel.com)"
-    " -label:finos/processed"
+    " -label:finos/ok -label:finos/processed"
     " newer_than:3d"
 )
 
@@ -130,12 +130,16 @@ _NOISE_SENDERS = [
 _DISCOVERY_QUERY = (
     "from:(" + " OR ".join(_DISCOVERY_DOMAINS) + ")"
     + (" -from:(" + " OR ".join(_NOISE_SENDERS) + ")" if _NOISE_SENDERS else "")
-    + " -label:finos/processed"
+    + " -label:finos/ok -label:finos/processed"
     + " newer_than:365d"
 )
 
 # File extensions that statement parsers support
 _PDF_EXTS = {".pdf", ".csv", ".xlsx", ".txt"}
+
+
+_SUCCESS_STATUSES = {"inserted", "merged", "duplicate", "bill_created", "reconciled"}
+_FAILURE_STATUSES = {"error", "unresolved_account"}
 
 
 async def _is_processed(db: AsyncSession, gmail_msg_id: str, person_id: UUID) -> bool:
@@ -755,7 +759,10 @@ async def process_message(
         external_id=msg_id,
         received_at=received_at,
     )
-    await gmail_client.add_label(msg_id, PROCESSED_LABEL)
+    if status in _SUCCESS_STATUSES:
+        await gmail_client.add_label(msg_id, PROCESSED_LABEL)
+    elif status in _FAILURE_STATUSES:
+        await gmail_client.add_label(msg_id, ERROR_LABEL)
     return status
 
 
@@ -837,6 +844,8 @@ async def _reconcile_message_inner(
                 sender=sender, subject=subject, external_id=msg_id, received_at=received_at,
             )
             await db.commit()
+            await gmail_client.remove_label(msg_id, ERROR_LABEL)
+            await gmail_client.add_label(msg_id, PROCESSED_LABEL)
         return status
 
     # See the matching comment in process_message — don't re-filter to ".pdf"
@@ -867,6 +876,8 @@ async def _reconcile_message_inner(
                 external_id=msg_id, received_at=received_at,
             )
             await db.commit()
+            await gmail_client.remove_label(msg_id, ERROR_LABEL)
+            await gmail_client.add_label(msg_id, PROCESSED_LABEL)
         return status
 
     status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
@@ -887,6 +898,8 @@ async def _reconcile_message_inner(
             external_id=msg_id, received_at=received_at,
         )
         await db.commit()
+        await gmail_client.remove_label(msg_id, ERROR_LABEL)
+        await gmail_client.add_label(msg_id, PROCESSED_LABEL)
     return status
 
 
@@ -896,19 +909,39 @@ async def reconcile_unresolved(
     person_id: UUID,
     *,
     last4: str | None = None,
-    limit: int = 500,
-) -> dict[str, int]:
+    limit: int = 25,
+    offset: int = 0,
+    days: int | None = None,
+) -> tuple[dict[str, int], int]:
     """
-    Reconcile this person's email ingest backlog (skipped/unresolved_account/error).
-    resolve_account() only ever keys on last4 (+ kind), so scoping by last4 alone
-    is enough to target one account's backlog — e.g. right after adding a holding
-    that resolves previously-unmatched alerts. Omit last4 to reconcile everything.
-    Returns a status -> count map (e.g. {"duplicate": 6, "inserted": 44}).
+    Reconcile a batch of this person's email ingest backlog
+    (skipped/unresolved_account/error). Returns (status_counts, remaining_count)
+    so callers can page through large backlogs without hitting HTTP timeouts.
     """
     pid = str(person_id)
+    date_filter = "AND em.received_at >= now() - make_interval(days => :days)" if days else ""
+    params: dict = {"pid": pid, "lim": limit, "off": offset}
+    if days:
+        params["days"] = days
+
     if last4:
+        params["last4"] = last4
+        total = (await db.execute(
+            text(f"""
+                SELECT count(DISTINCT em.gmail_msg_id)
+                FROM email_messages em
+                JOIN ingest_events ie
+                  ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
+                WHERE em.person_id = :pid
+                  AND em.status IN ('skipped', 'unresolved_account', 'error')
+                  AND ie.last4 = :last4
+                  AND (ie.person_id = :pid OR ie.person_id IS NULL)
+                  {date_filter}
+            """),
+            params,
+        )).scalar_one()
         rows = (await db.execute(
-            text("""
+            text(f"""
                 SELECT DISTINCT em.gmail_msg_id, em.received_at
                 FROM email_messages em
                 JOIN ingest_events ie
@@ -917,19 +950,30 @@ async def reconcile_unresolved(
                   AND em.status IN ('skipped', 'unresolved_account', 'error')
                   AND ie.last4 = :last4
                   AND (ie.person_id = :pid OR ie.person_id IS NULL)
+                  {date_filter}
                 ORDER BY em.received_at DESC
-                LIMIT :lim
+                LIMIT :lim OFFSET :off
             """),
-            {"pid": pid, "last4": last4, "lim": limit},
+            params,
         )).mappings().all()
     else:
+        date_filter_plain = "AND received_at >= now() - make_interval(days => :days)" if days else ""
+        total = (await db.execute(
+            text(f"""
+                SELECT count(*) FROM email_messages
+                WHERE person_id = :pid AND status IN ('skipped', 'unresolved_account', 'error')
+                {date_filter_plain}
+            """),
+            params,
+        )).scalar_one()
         rows = (await db.execute(
-            text("""
+            text(f"""
                 SELECT gmail_msg_id, received_at FROM email_messages
                 WHERE person_id = :pid AND status IN ('skipped', 'unresolved_account', 'error')
-                ORDER BY received_at DESC LIMIT :lim
+                {date_filter_plain}
+                ORDER BY received_at DESC LIMIT :lim OFFSET :off
             """),
-            {"pid": pid, "lim": limit},
+            params,
         )).mappings().all()
 
     counts: dict[str, int] = {}
@@ -939,7 +983,8 @@ async def reconcile_unresolved(
             row["received_at"] or datetime.utcnow(),
         )
         counts[status] = counts.get(status, 0) + 1
-    return counts
+    remaining = max(0, int(total) - (offset + len(rows)))
+    return counts, remaining
 
 
 async def sync_connection(

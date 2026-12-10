@@ -11,9 +11,10 @@ import { api, type ReconcileResult } from "@/lib/api";
  * error) — useful after a parser fix ships, since Gmail already labels these
  * messages "processed" and the live poller never retries them on its own.
  */
-export function ReconcileButton() {
+export function ReconcileButton({ label = "Reconcile", days }: { label?: string; days?: number } = {}) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState<ReconcileResult | null>(null);
   const [result, setResult] = useState<ReconcileResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,9 +22,23 @@ export function ReconcileButton() {
     setLoading(true);
     setError(null);
     setResult(null);
+    setProgress(null);
     try {
-      const res = await api.ingest.reconcile();
-      setResult(res);
+      const agg: ReconcileResult = { recovered: 0, still_skipped: 0, errors: 0, remaining: 0, sms_recovered: 0 };
+      let offset = 0;
+      let hasMore = true;
+      while (hasMore) {
+        const res = await api.ingest.reconcile({ limit: 25, offset, days, include_sms: offset === 0 });
+        agg.recovered += res.recovered;
+        agg.still_skipped += res.still_skipped;
+        agg.errors += res.errors;
+        agg.sms_recovered += res.sms_recovered;
+        agg.remaining = res.remaining;
+        setProgress({ ...agg });
+        offset += res.still_skipped + res.errors;
+        hasMore = res.remaining > 0;
+      }
+      setResult(agg);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Reconcile failed");
@@ -36,7 +51,9 @@ export function ReconcileButton() {
     <div className="flex flex-col items-end gap-1">
       <Button variant="outline" size="sm" onClick={handleClick} disabled={loading}>
         <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-        {loading ? "Reconciling…" : "Reconcile"}
+        {loading
+          ? `Reconciling…${progress ? ` (${progress.recovered} recovered)` : ""}`
+          : label}
       </Button>
       {result && (
         <p className="text-xs text-muted-foreground">

@@ -5,6 +5,7 @@ import type { IngestEvent, UnsupportedSender } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ScrollHint } from "@/components/ui/scroll-hint";
+import { ReconcileButton } from "@/components/holdings/reconcile-button";
 import { ActivityRow } from "./activity-row";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ function fmtTs(ts: string | null) {
   if (!ts) return "—";
   try {
     const d = new Date(ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z");
-    return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+    return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   } catch { return ts; }
 }
 
@@ -127,13 +128,16 @@ export default async function ActivityPage({
 
   return (
     <div className="max-w-4xl space-y-6">
-      <div>
-        <h1 className="font-display text-xl font-semibold tracking-tight flex items-center gap-2">
-          <Activity className="h-5 w-5" /> Ingest Activity
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Every SMS and email the system has read — parsed, failed, and skipped. Expand a failure row to see the raw message.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="font-display text-xl font-semibold tracking-tight flex items-center gap-2">
+            <Activity className="h-5 w-5" /> Ingest Activity
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Every SMS and email the system has read — parsed, failed, and skipped. Expand a failure row to see the raw message.
+          </p>
+        </div>
+        <ReconcileButton label="Retry failed" />
       </div>
 
       {/* Stats strip */}

@@ -107,9 +107,11 @@ def test_hdfc_cc_upi_debit_bank():
     assert r.bank == "hdfc"
 
 
-def test_hdfc_cc_upi_description_raw_verbatim():
+def test_hdfc_cc_upi_description_raw_clean():
     r = parse_email(HDFC_UPI_BODY, "alerts@hdfcbank.bank.in", HDFC_SUBJECT, _RECEIVED)
-    assert r.description_raw == HDFC_UPI_BODY
+    assert "Dear Customer" not in r.description_raw
+    assert "Manoj Kumar" in r.description_raw
+    assert "615512559581" in r.description_raw
 
 
 # Variant A with a hyphenated VPA (e.g. "airtel-billpayment.paytm@ptybl") — the
@@ -860,3 +862,28 @@ def test_yes_bank_usd_forex_alert_email():
     assert r.merchant == "SC* STACKSOCIAL"
     assert r.txn_date == date(2026, 10, 1)
     assert r.description_raw.startswith("[USD 11.00] ")
+    assert "Dear Customer" not in r.description_raw
+
+
+def test_real_icici_and_yes_eml_clean_descriptions():
+    from pathlib import Path
+    import email
+    import email.policy
+
+    icici_eml = Path("sensdata/Emails/Transaction alert for your ICICI Bank Credit Card.eml")
+    if icici_eml.exists():
+        raw = icici_eml.read_bytes()
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        r = parse_email_raw(raw, str(msg.get("From", "")), str(msg.get("Subject", "")), datetime(2026, 12, 6))
+        assert r is not None
+        assert r.merchant == "AMAZON PAY IN E COMMERCE"
+        assert r.description_raw == "AMAZON PAY IN E COMMERCE - ICICI CC ••0001"
+
+    yes_eml = Path("sensdata/Emails/YES BANK - Transaction Alert.eml")
+    if yes_eml.exists():
+        raw = yes_eml.read_bytes()
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        r = parse_email_raw(raw, str(msg.get("From", "")), str(msg.get("Subject", "")), datetime(2026, 12, 9))
+        assert r is not None
+        assert r.merchant == "UPI_VAISHNAVI TIFFINS"
+        assert r.description_raw == "UPI_VAISHNAVI TIFFINS - YES BANK CC ••5236"

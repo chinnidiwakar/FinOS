@@ -26,7 +26,7 @@ function fmtTs(ts: string | null) {
   if (!ts) return "—";
   try {
     const d = new Date(ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z");
-    return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+    return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   } catch { return ts; }
 }
 
@@ -84,7 +84,7 @@ export function ActivityRow({ event }: { event: IngestEvent }) {
         </td>
         <td className="py-2">
           <div className="flex items-center gap-1">
-            <Badge variant={badge.variant} className="text-xs">{badge.label}</Badge>
+            <Badge variant={badge.variant} className="text-xs whitespace-nowrap">{badge.label}</Badge>
             {hasBody && (
               isFailure
                 ? <span className="text-[10px] text-muted-foreground">{open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}</span>

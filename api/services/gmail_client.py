@@ -28,8 +28,8 @@ from googleapiclient.errors import HttpError
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
-PROCESSED_LABEL = "finos/processed"
-ERROR_LABEL = "finos/error"
+PROCESSED_LABEL = "finos/ok"
+ERROR_LABEL = "finos/fail"
 
 
 class GmailClient:
@@ -132,7 +132,6 @@ class GmailClient:
         from_email: str | None = None,
     ) -> None:
         """Send a plain-text email from the authenticated Gmail account."""
-        import email as _email_mod
         from email.mime.text import MIMEText
 
         msg = MIMEText(body, "plain")
@@ -203,6 +202,16 @@ class GmailClient:
             logger.error("gmail: add_label(%s, %s) failed: %s", msg_id, label_name, e)
 
     async def remove_label(self, msg_id: str, label_name: str) -> None:
+        if label_name not in self._label_cache:
+            try:
+                resp = await asyncio.to_thread(
+                    self._service.users().labels().list(userId=self._user).execute
+                )
+                for lbl in resp.get("labels", []):
+                    self._label_cache[lbl["name"]] = lbl["id"]
+            except HttpError as e:
+                logger.error("gmail: labels.list failed: %s", e)
+                return
         lbl_id = self._label_cache.get(label_name)
         if not lbl_id:
             return
