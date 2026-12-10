@@ -218,6 +218,25 @@ def _fits_sibling_better(
     )
 
 
+_PERIOD_DATE_FMTS = ("%d %b %y", "%d %b %Y", "%d %b, %Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d")
+
+
+def _statement_period_end(period: str | None) -> date | None:
+    """Extract the closing date from statement_period strings like '05 Nov 26 to 04 Dec 26'."""
+    if not period:
+        return None
+    parts = [p.strip() for p in period.replace(" - ", " to ").split(" to ") if p.strip()]
+    if len(parts) < 2:
+        return None
+    end_raw = parts[-1]
+    for fmt in _PERIOD_DATE_FMTS:
+        try:
+            return datetime.strptime(end_raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def _find_payment_for(
     bill: Bill,
     txns: list[Transaction],
@@ -238,7 +257,12 @@ def _find_payment_for(
     if bill.kind == "cc_statement":
         # A card payment lands on the card holding as a cc_payment, on/before the
         # due date (allow a short grace window). Magnitude ≥ min_due, ~ amount_due.
+        # Clamp lo to the statement closing date when known so a payment from
+        # the *previous* billing cycle can never settle this cycle's bill.
         lo = bill.due_date - timedelta(days=45)
+        period_end = _statement_period_end(bill.statement_period)
+        if period_end is not None and period_end > lo:
+            lo = period_end
         hi = bill.due_date + timedelta(days=15)
         floor = abs(bill.min_due) if bill.min_due else abs(bill.amount_due) * Decimal("0.5")
         ceiling = abs(bill.amount_due) * MAX_OVERPAYMENT
@@ -317,7 +341,11 @@ async def reconcile_bills(db: AsyncSession, person_id: UUID) -> int:
     match has aged out of a fixed window.
     """
     res = await db.execute(
-        select(Bill).where(Bill.person_id == person_id, Bill.status == "open")
+        select(Bill).where(
+            Bill.person_id == person_id,
+            Bill.status == "open",
+            Bill.auto_reconcile.is_(True),
+        )
     )
     open_bills = list(res.scalars())
     if not open_bills:

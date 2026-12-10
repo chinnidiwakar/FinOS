@@ -30,6 +30,7 @@ _MIN_COUNT = 3
 _AMT_PAT   = re.compile(r"(?:\b(?:INR|Rs\.?|USD)|₹)\s*[\d,]+(?:\.\d+)?", re.I)
 _DIR_PAT   = re.compile(r"\b(debited|credited|spent|payment|debit|credit)\b", re.I)
 _ACCT_PAT  = re.compile(r"\bXX\d{4}\b|ending\s+\d{4}|A/c\s+no\.\s+XX\d{4}", re.I)
+_BAL_ONLY_PAT = re.compile(r"\b(?:available\s+balance\s+in|available\s+bal\s+in)\b", re.I)
 
 
 def _txn_signals(subject: str, body: str) -> list[str]:
@@ -73,6 +74,17 @@ def annotate(
     signal_str = ", ".join(signals) if signals else None
 
     if not has_signal or count < _MIN_COUNT:
+        return GapAnnotation(
+            parser_candidate=False,
+            classification="noise",
+            txn_signal=signal_str,
+        )
+
+    # Balance-only snapshots ("Available balance in your account ending XX6816..."
+    # / "Available Bal in HDFC Bank A/c XX6816...") have no transaction direction
+    # and are not debit/credit alerts.
+    text = f"{subj} {body}"
+    if _BAL_ONLY_PAT.search(text) and not _DIR_PAT.search(text):
         return GapAnnotation(
             parser_candidate=False,
             classification="noise",

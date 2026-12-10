@@ -785,6 +785,26 @@ async def reconcile_message(
     and scripts/replay_skipped_emails.py (CLI, supports a --dry-run preview this
     function does not).
     """
+    try:
+        return await _reconcile_message_inner(
+            db, gmail_client, msg_id, person_id, received_at_fallback,
+        )
+    except Exception:
+        logger.exception("reconcile: unexpected error for msg %s", msg_id)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        return "error"
+
+
+async def _reconcile_message_inner(
+    db: AsyncSession,
+    gmail_client: GmailClient,
+    msg_id: str,
+    person_id: UUID,
+    received_at_fallback: datetime,
+) -> str:
     pid = str(person_id)
     try:
         raw = await gmail_client.get_raw(msg_id)
