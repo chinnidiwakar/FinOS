@@ -154,7 +154,7 @@ async def confirm_verification_event(
         AuditEvent(
             event_type="insurance_verification_confirmed",
             entity_type="policy_verification_event",
-            entity_id=str(ev.id),
+            entity_id=ev.id,
             person_id=person_id,
             actor="user",
             payload={"policy_id": str(policy.id), "field_name": ev.field_name, "notes": decision.notes},
@@ -180,7 +180,7 @@ async def reject_verification_event(
         AuditEvent(
             event_type="insurance_verification_rejected",
             entity_type="policy_verification_event",
-            entity_id=str(ev.id),
+            entity_id=ev.id,
             person_id=person_id,
             actor="user",
             payload={"policy_id": str(policy.id), "field_name": ev.field_name, "notes": decision.notes},

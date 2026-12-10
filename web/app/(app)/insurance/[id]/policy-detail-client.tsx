@@ -38,13 +38,25 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
   const [documents, setDocuments] = useState<PolicyDocument[]>([]);
   const [docType, setDocType] = useState("policy_schedule");
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [verificationEvents, setVerificationEvents] = useState(policy.verification_events);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVerificationEvents(policy.verification_events);
+  }, [policy.verification_events]);
 
   useEffect(() => {
     let active = true;
+    setErrorMsg(null);
     if (tab === "premiums") {
-      api.insurance.listPremiums(policy.id).then(rows => { if (active) setPremiums(rows); }).catch(() => {});
+      api.insurance.listPremiums(policy.id).then(rows => { if (active) setPremiums(rows); }).catch(err => {
+        if (active) setErrorMsg(err instanceof Error ? err.message : "Failed to load premiums");
+      });
     } else if (tab === "documents") {
-      api.insurance.listDocuments(policy.id).then(rows => { if (active) setDocuments(rows); }).catch(() => {});
+      api.insurance.listDocuments(policy.id).then(rows => { if (active) setDocuments(rows); }).catch(err => {
+        if (active) setErrorMsg(err instanceof Error ? err.message : "Failed to load documents");
+      });
     }
     return () => { active = false; };
   }, [tab, policy.id]);
@@ -125,7 +137,7 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
         ] as { key: DetailTab; label: string }[]).map(t => (
           <button
             key={t.key}
-            onClick={() => setTab(t.key)}
+            onClick={() => { setTab(t.key); setStatusMsg(null); setErrorMsg(null); }}
             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
               tab === t.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"
             }`}
@@ -134,6 +146,17 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
           </button>
         ))}
       </div>
+
+      {errorMsg && (
+        <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {errorMsg}
+        </div>
+      )}
+      {statusMsg && (
+        <div className="rounded-md border bg-muted/50 px-3 py-2 text-xs text-foreground">
+          {statusMsg}
+        </div>
+      )}
 
       {tab === "overview" && (
         <Card>
@@ -275,7 +298,7 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
           <Card>
             <CardHeader><CardTitle className="text-base">Verification Audit Trail</CardTitle></CardHeader>
             <CardContent className="divide-y text-xs">
-              {policy.verification_events.map(ev => (
+              {verificationEvents.map(ev => (
                 <div key={ev.id} className="py-2 flex items-center justify-between gap-2">
                   <div>
                     <span className="font-medium">{ev.event_type}</span> · <span className="font-mono">{ev.field_name}</span>
@@ -291,9 +314,15 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                           disabled={busy}
                           onClick={async () => {
                             setBusy(true);
+                            setErrorMsg(null);
+                            setStatusMsg(null);
                             try {
-                              await api.insurance.confirmVerification(ev.id);
+                              const updated = await api.insurance.confirmVerification(ev.id);
+                              setVerificationEvents(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+                              setStatusMsg(`Confirmed ${ev.field_name}`);
                               router.refresh();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : "Failed to confirm verification");
                             } finally {
                               setBusy(false);
                             }
@@ -307,9 +336,15 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                           disabled={busy}
                           onClick={async () => {
                             setBusy(true);
+                            setErrorMsg(null);
+                            setStatusMsg(null);
                             try {
-                              await api.insurance.rejectVerification(ev.id);
+                              const updated = await api.insurance.rejectVerification(ev.id);
+                              setVerificationEvents(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+                              setStatusMsg(`Rejected ${ev.field_name}`);
                               router.refresh();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : "Failed to reject verification");
                             } finally {
                               setBusy(false);
                             }
@@ -340,10 +375,23 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
+                    setErrorMsg(null);
+                    setStatusMsg(null);
                     try {
-                      await api.insurance.generatePremiums(policy.id, 90);
+                      const created = await api.insurance.generatePremiums(policy.id, 365);
                       setPremiums(await api.insurance.listPremiums(policy.id));
+                      if (created.length > 0) {
+                        setStatusMsg(`Generated ${created.length} premium occurrence(s) and synced to Bills.`);
+                      } else if (!policy.premium_amount || !policy.next_premium_date) {
+                        setStatusMsg("Set Premium Amount and Next Premium Date on the policy first.");
+                      } else if (policy.policy_status !== "active") {
+                        setStatusMsg(`Policy status is '${policy.policy_status}' — only active policies generate schedules.`);
+                      } else {
+                        setStatusMsg("All upcoming premium occurrences are already generated.");
+                      }
                       router.refresh();
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : "Failed to generate schedule");
                     } finally {
                       setBusy(false);
                     }
@@ -356,11 +404,18 @@ export function PolicyDetailClient({ policy }: { policy: InsurancePolicyDetail }
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
+                    setErrorMsg(null);
+                    setStatusMsg(null);
                     try {
                       const res = await api.insurance.reconcilePremiums(policy.id);
                       setReconcileInfo(res);
                       setPremiums(await api.insurance.listPremiums(policy.id));
+                      setStatusMsg(
+                        `Auto-reconciled ${res.auto_reconciled.length} premium(s), ${res.suggestions.length} suggestion(s) found.`
+                      );
                       router.refresh();
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : "Failed to auto-reconcile");
                     } finally {
                       setBusy(false);
                     }

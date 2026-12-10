@@ -150,7 +150,7 @@ async def suggest_or_reconcile_premiums(
                 AuditEvent(
                     event_type="insurance_premium_auto_reconciled",
                     entity_type="policy_premium",
-                    entity_id=str(premium.id),
+                    entity_id=premium.id,
                     person_id=person_id,
                     actor="system",
                     payload={"transaction_id": str(txn.id), "reason": reason},

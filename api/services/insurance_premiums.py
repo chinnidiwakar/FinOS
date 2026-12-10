@@ -111,7 +111,7 @@ async def generate_premium_occurrences(
     person_id: UUID,
     policy: InsurancePolicy,
     *,
-    lookahead_days: int = 60,
+    lookahead_days: int = 365,
     today: date | None = None,
 ) -> list[PolicyPremium]:
     """Idempotently create upcoming premium occurrences + Bills entries for an active policy."""
@@ -127,8 +127,9 @@ async def generate_premium_occurrences(
     created: list[PolicyPremium] = []
 
     # Cap iterations defensively so malformed dates never loop excessively.
-    for _ in range(24):
-        if due is None or due > horizon:
+    # Always include at least the policy's next_premium_date even if > horizon.
+    for idx in range(24):
+        if due is None or (idx > 0 and due > horizon):
             break
         existing_res = await db.execute(
             select(PolicyPremium).where(
@@ -210,7 +211,7 @@ async def create_or_update_manual_premium(
         AuditEvent(
             event_type="insurance_premium_recorded",
             entity_type="policy_premium",
-            entity_id=str(premium.id),
+            entity_id=premium.id,
             person_id=person_id,
             actor="user",
             payload={"policy_id": str(policy.id), "due_date": premium.due_date.isoformat()},
@@ -240,7 +241,7 @@ async def update_premium(
         AuditEvent(
             event_type="insurance_premium_updated",
             entity_type="policy_premium",
-            entity_id=str(premium.id),
+            entity_id=premium.id,
             person_id=person_id,
             actor="user",
             payload={"payment_status": premium.payment_status},

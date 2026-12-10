@@ -121,7 +121,7 @@ async def store_policy_document(
         AuditEvent(
             event_type="insurance_document_uploaded",
             entity_type="policy_document",
-            entity_id=str(doc.id),
+            entity_id=doc.id,
             person_id=person_id,
             actor="user",
             payload={"policy_id": str(policy.id), "document_type": document_type, "file_size": len(content)},
@@ -135,7 +135,7 @@ def record_document_download_audit(db: AsyncSession, person_id: UUID, doc: Polic
         AuditEvent(
             event_type="insurance_document_downloaded",
             entity_type="policy_document",
-            entity_id=str(doc.id),
+            entity_id=doc.id,
             person_id=person_id,
             actor="user",
             payload={"policy_id": str(doc.policy_id), "document_type": doc.document_type},
