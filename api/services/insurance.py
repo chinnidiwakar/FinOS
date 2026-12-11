@@ -169,15 +169,20 @@ def consolidate_field_provenance(sources: list[PolicyDataSource]) -> list[Consol
 
 def derive_policy_verification_summary(
     sources: list[PolicyDataSource],
+    consolidated: list[ConsolidatedFieldProvenance] | None = None,
 ) -> tuple[str, datetime | None, str | None]:
     """Summarize field-level sources into a policy-level freshness status.
 
     Invariant: manual_entry alone can NEVER produce 'verified'.
+
+    `consolidated` may be passed when the caller already computed it (the detail
+    view needs it for its response), so the consolidation isn't done twice.
     """
     if not sources:
         return "unverified", None, None
 
-    consolidated = consolidate_field_provenance(sources)
+    if consolidated is None:
+        consolidated = consolidate_field_provenance(sources)
     statuses = {c.verification_status for c in consolidated}
     raw_statuses = {s.verification_status for s in sources}
 
@@ -431,9 +436,11 @@ async def add_verification_record(
     return ev
 
 
-async def to_policy_read(db: AsyncSession, policy: InsurancePolicy) -> InsurancePolicyRead:
-    sources = await repo.list_data_sources(db, policy.id)
-    members = await repo.list_members(db, policy.id)
+def _policy_read_from(
+    policy: InsurancePolicy,
+    sources: list[PolicyDataSource],
+    members: list[PolicyInsuredMember],
+) -> InsurancePolicyRead:
     v_status, v_at, v_src = derive_policy_verification_summary(sources)
     base = InsurancePolicyRead.model_validate(policy)
     base.verification_status = v_status
@@ -443,13 +450,40 @@ async def to_policy_read(db: AsyncSession, policy: InsurancePolicy) -> Insurance
     return base
 
 
+async def to_policy_reads(
+    db: AsyncSession, policies: list[InsurancePolicy]
+) -> list[InsurancePolicyRead]:
+    """Build reads for many policies with a constant number of queries.
+
+    Provenance rows and members are loaded once for the whole page instead of
+    once per policy — the old per-policy version was the N+1 that made the
+    Insurance page slow as policy count grew.
+    """
+    if not policies:
+        return []
+    policy_ids = [p.id for p in policies]
+    sources_by = await repo.list_data_sources_for_policies(db, policy_ids)
+    members_by = await repo.list_members_for_policies(db, policy_ids)
+    return [
+        _policy_read_from(p, sources_by.get(p.id, []), members_by.get(p.id, []))
+        for p in policies
+    ]
+
+
+async def to_policy_read(db: AsyncSession, policy: InsurancePolicy) -> InsurancePolicyRead:
+    return (await to_policy_reads(db, [policy]))[0]
+
+
 async def to_policy_detail(db: AsyncSession, policy: InsurancePolicy) -> InsurancePolicyDetail:
-    summary = await to_policy_read(db, policy)
+    # Load each relation exactly once; previously to_policy_read() also fetched
+    # members + sources, so the detail view queried both twice.
     health = await repo.get_health_details(db, policy.id)
     life = await repo.get_life_details(db, policy.id)
     members = await repo.list_members(db, policy.id)
     sources = await repo.list_data_sources(db, policy.id)
     events = await repo.list_verification_events(db, policy.id)
+    consolidated = consolidate_field_provenance(sources)
+    summary = _policy_read_from(policy, sources, members)
     return InsurancePolicyDetail(
         **summary.model_dump(),
         health_details=health,  # type: ignore[arg-type]
@@ -457,7 +491,7 @@ async def to_policy_detail(db: AsyncSession, policy: InsurancePolicy) -> Insuran
         members=members,        # type: ignore[arg-type]
         data_sources=sources,   # type: ignore[arg-type]
         verification_events=events,  # type: ignore[arg-type]
-        consolidated_provenance=consolidate_field_provenance(sources),
+        consolidated_provenance=consolidated,
     )
 
 
@@ -481,11 +515,12 @@ async def build_dashboard(db: AsyncSession, person_id: UUID) -> InsuranceDashboa
     annual_premium = Decimal("0")
     single_premium = Decimal("0")
     verified_ct = review_ct = unverified_ct = conflict_ct = 0
-    reads: list[InsurancePolicyRead] = []
 
-    for p in policies:
-        r = await to_policy_read(db, p)
-        reads.append(r)
+    # One batch load for every policy's provenance + members (was 2 queries per
+    # policy), and reuse those same reads for the dashboard lists below.
+    reads: list[InsurancePolicyRead] = await to_policy_reads(db, policies)
+
+    for p, r in zip(policies, reads):
         if r.verification_status == "verified":
             verified_ct += 1
         elif r.verification_status == "review_due":

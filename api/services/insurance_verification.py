@@ -49,8 +49,12 @@ async def get_verification_summary(db: AsyncSession, person_id: UUID) -> Verific
         "conflicting_data": 0,
         "expired_information": 0,
     }
+    # Batch provenance for all policies in one query (was one per policy).
+    sources_by_policy = await repo.list_data_sources_for_policies(
+        db, [p.id for p in policies]
+    )
     for p in policies:
-        sources = await repo.list_data_sources(db, p.id)
+        sources = sources_by_policy.get(p.id, [])
         overall, _, _ = derive_policy_verification_summary(sources)
         if overall in counts:
             counts[overall] += 1

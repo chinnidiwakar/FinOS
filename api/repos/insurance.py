@@ -115,6 +115,48 @@ async def list_data_sources(db: AsyncSession, policy_id: UUID) -> list[PolicyDat
     return list(res.scalars())
 
 
+async def list_data_sources_for_policies(
+    db: AsyncSession, policy_ids: list[UUID]
+) -> dict[UUID, list[PolicyDataSource]]:
+    """Batch form of list_data_sources — one query for every policy on a page.
+
+    The list/dashboard endpoints used to call list_data_sources once per policy
+    (N+1), which made the Insurance page slow in proportion to policy count.
+    """
+    if not policy_ids:
+        return {}
+    res = await db.execute(
+        select(PolicyDataSource)
+        .where(PolicyDataSource.policy_id.in_(policy_ids))
+        .order_by(
+            PolicyDataSource.policy_id,
+            PolicyDataSource.field_name,
+            PolicyDataSource.source_timestamp.desc(),
+        )
+    )
+    grouped: dict[UUID, list[PolicyDataSource]] = {}
+    for row in res.scalars():
+        grouped.setdefault(row.policy_id, []).append(row)
+    return grouped
+
+
+async def list_members_for_policies(
+    db: AsyncSession, policy_ids: list[UUID]
+) -> dict[UUID, list[PolicyInsuredMember]]:
+    """Batch form of list_members (see list_data_sources_for_policies)."""
+    if not policy_ids:
+        return {}
+    res = await db.execute(
+        select(PolicyInsuredMember)
+        .where(PolicyInsuredMember.policy_id.in_(policy_ids))
+        .order_by(PolicyInsuredMember.policy_id)
+    )
+    grouped: dict[UUID, list[PolicyInsuredMember]] = {}
+    for row in res.scalars():
+        grouped.setdefault(row.policy_id, []).append(row)
+    return grouped
+
+
 async def list_verification_events(db: AsyncSession, policy_id: UUID) -> list[PolicyVerificationEvent]:
     res = await db.execute(
         select(PolicyVerificationEvent)

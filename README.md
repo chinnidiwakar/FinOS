@@ -455,6 +455,10 @@ removed; behaviour that was wrong is corrected.
   renders as negative on the dashboard, net-worth page and chart.
 - **Hardening.** Insurance document uploads are read with a 20 MB cap before
   buffering; renaming a counterparty onto an existing name returns 409, not 500.
+- **Insurance query batching.** The dashboard, policy list and verification
+  summary loaded provenance and members once per policy. Batched into a constant
+  number of queries instead — with 12 policies the Insurance page went from
+  ~53 queries to 9 (dashboard 28 → 6, list 25 → 3).
 
 ### Added since the initial release
 

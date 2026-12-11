@@ -69,7 +69,9 @@ async def list_policies(
         limit=limit,
         offset=offset,
     )
-    return [await service.to_policy_read(db, p) for p in policies]
+    # Batch: one provenance query + one members query for the whole page,
+    # not two per policy.
+    return await service.to_policy_reads(db, policies)
 
 
 @router.post("/policies", response_model=InsurancePolicyDetail, status_code=201)
