@@ -23,6 +23,7 @@ server for AI-agent access.
 | Spend analysis with category drill-down | ✅ Live |
 | Recurring subscription/EMI detection (rule + LLM adjudicated) | ✅ Live |
 | Bill tracking with due-date reminders + auto-reconciliation | ✅ Live |
+| Insurance policies, premiums & document verification | ✅ Live |
 | Bank-balance reconciliation (income vs. tracked spend bridge) | ✅ Live |
 | Rule-based + LLM (cheap-model, batched) categorization | ✅ Live |
 | Per-profile auth (Argon2id passwords, Redis sessions) | ✅ Live |
@@ -130,8 +131,11 @@ finos/
 | HDFC Bank (savings, credit card, combined statement, PPF) | PDF, CSV, TXT | ✅ |
 | Axis Bank (savings, credit card, relationship statement) | PDF, CSV, XLSX | ✅ |
 | ICICI Bank (credit card) | PDF | ✅ |
+| Yes Bank (credit card) | PDF, email, SMS | ✅ |
 | Kotak Mahindra Bank (savings) | PDF | ✅ |
+| IDBI Bank (savings) | PDF | ✅ |
 | State Bank of India (savings) | PDF | ✅ |
+| SBI Card (PULSE, Cashback, and other SBI Card products) | PDF (emailed) | ✅ |
 | UCO Bank (savings) | PDF | ✅ |
 | Any bank — SMS alerts | Live, on-device forwarding | ✅ |
 | Any bank — statement/bill emails | Gmail OAuth, auto-parsed | ✅ |
@@ -415,6 +419,95 @@ Kotlin Multiplatform rewrite — Android live, iOS sharing the same Compose UI c
 - Admin role: can switch between profiles, create new profiles
 - Secrets: SOPS + age encryption (never committed in plaintext)
 - File uploads: 20 MB limit, extension whitelist
+
+---
+
+## Changelog
+
+Everything below is relative to the **initial public release** (`696b157`).
+Newest first.
+
+### 2026-12-11 — Hardening pass (audit)
+
+Fixes from a full logic / security / visual-consistency audit. Nothing was
+removed; behaviour that was wrong is corrected.
+
+- **Statement-password overrides — silent data loss fixed.** Saving only a
+  password (or only a name-on-card) no longer wipes the other saved field. The
+  API now distinguishes "omitted" from "explicitly null", and Settings sends
+  only the fields you filled in.
+- **Account matching.** Savings statements match on a true account-number
+  *suffix*, not a substring — `LIKE '%<last4>'` could book a transaction to the
+  wrong account when those digits appeared mid-number.
+- **CSV export safety.** Descriptions beginning with `=`, `+`, `-` or `@` are
+  neutralised so an export can't become a live spreadsheet formula.
+- **SMS ingest auth.** The legacy global API key is compared in constant time.
+- **Spend / ledger input guards.** A malformed `month` returns 422 instead of a
+  500; an unknown `txn_type_filter` is rejected instead of returning every row;
+  bulk "confirm all" skips "not my money" rows; `%` and `_` in transaction
+  search are treated literally.
+- **Insurance premiums.** Paying a month-end premium no longer permanently
+  drifts a policy's due day (e.g. 31st → 28th) after a short month.
+- **Email date parsing.** ISO dates (`2026-12-10`) are no longer misread as
+  `2010-12-26` by the DD-MM-YY branch.
+- **UI consistency.** Android gains the missing `Refund` category colour; the
+  sidebar highlights nested routes (PPF / NPS / Gold); negative net worth now
+  renders as negative on the dashboard, net-worth page and chart.
+- **Hardening.** Insurance document uploads are read with a 20 MB cap before
+  buffering; renaming a counterparty onto an existing name returns 409, not 500.
+
+### Added since the initial release
+
+**Parsers & ingestion**
+- SBI Card credit-card PDF (PULSE / Cashback share one template) with automatic
+  unlock from your DOB + card last-4
+- SBI savings PDF; IDBI, Kotak and UCO savings PDFs; ICICI Amazon Pay CC PDF;
+  Yes Bank CC PDF/email/SMS
+- HDFC savings in both download formats — "Delimited" (CSV-style) and
+  fixed-width "Text" — as separate parsers with explicit Upload labels
+- HDFC CC UPI email parsing (card and savings variants) and the HDFC combined
+  statement
+- Gold/silver invoices — MMTC-PAMP PDF, Paytm, Zarivault v1/v2
+- NPS statement PDF (Protean) and live NAV from npsnav.in
+- Batched email + SMS ingestion with retry, sender allowlists, and parser-gap
+  annotations in Activity
+
+**Money model**
+- "Not my money" flows: tag a transaction as lending / reimbursement / custody /
+  borrowing / pass-through against a counterparty, so a friend's card spend,
+  money held for a sibling, or a colleague pass-through never distorts
+  income/spend — and net worth shows an adjusted "your own" figure
+- New income categories: Rent Received, Honorarium/Consulting, Business/Side
+  Income, Interest Income
+- Net-worth history adjusted per date for counterparty balances
+- Refunds netted against spend; transfers, CC payments and investments excluded
+  from analytics
+
+**Insurance**
+- Insurance & Policies module: health/life/other policies, insured members,
+  field-level verification with document attestation, premium schedules
+  materialised into Bills, payment reconciliation, and a dashboard
+
+**Wealth**
+- Zerodha Kite Connect sync (stocks, ETFs, MFs) alongside Groww, MFCentral and
+  IndMoney
+- Gold/silver purchase history and P&L; ETFs split out from stocks; PPF
+  statement import; forex-tagged card transactions
+
+**Bills & reminders**
+- Bill tracking with derived status, auto-reconciliation from bank/SMS/email
+  payments, Amazon Pay settlement, undo, and a daily "bills due today"
+  notification on Android
+
+**Platform**
+- Kotlin Multiplatform mobile app (Android live, iOS in progress) with a
+  configurable server URL, per-profile SMS token, biometric unlock and daily
+  notifications
+- Remote MCP OAuth connector (PKCE, dynamic client registration) alongside the
+  local stdio server
+- Shared design system (one category-colour token, new UI primitives), PWA
+  install support, a public demo account with nightly reset, and a landing page
+  with GA4 analytics
 
 ---
 
