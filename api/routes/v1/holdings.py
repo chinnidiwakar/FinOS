@@ -18,12 +18,8 @@ from api.repos.holdings import (
 )
 from api.schemas.holdings import HoldingCreate, HoldingRead, HoldingUpdate, HoldingValuationCreate
 from api.services.email_ingest import build_client_for_connection, reconcile_unresolved
-from api.services.gold_price import (
-    apply_auto_valuation, fetch_india_24k_price_per_gram, get_live_metal_rates,
-)
-from api.services.nps_nav import (
-    apply_nps_auto_valuation, fetch_nps_schemes, fetch_scheme_nav,
-)
+from api.services.gold_price import apply_auto_valuation, get_live_metal_rates
+from api.services.nps_nav import apply_nps_auto_valuation, fetch_nps_schemes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

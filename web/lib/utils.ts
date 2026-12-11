@@ -13,6 +13,19 @@ export function formatINR(amount: number): string {
   }).format(Math.abs(amount));
 }
 
+// Like formatINR but preserves the sign. formatINR is deliberately unsigned
+// (transaction rows render their own +/−), but balances and net worth must read
+// as negative when they are — otherwise a debt-heavy net worth of −₹50,000
+// renders as ₹50,000.
+export function formatINRSigned(amount: number): string {
+  // Intl already renders the correct "−₹1,234" for negatives in en-IN.
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
 export function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString("en-IN", {
     day: "2-digit",

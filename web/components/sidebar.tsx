@@ -105,6 +105,19 @@ function ProfileIndicator() {
 function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const path = usePathname();
 
+  // Prefix-aware active state so sub-routes light up their parent entry
+  // (/investments/ppf → "PPF", not nothing). Exact match wins over prefix, and
+  // the longest matching href wins so /investments/ppf doesn't also highlight
+  // the /investments parent. Previously any nested route left the sidebar with
+  // no item highlighted at all.
+  const allHrefs = [
+    ...navGroups.flatMap(g => g.items.map(i => i.href)),
+    "/activity", "/connections", "/settings",
+  ];
+  const activeHref = allHrefs
+    .filter(h => path === h || path.startsWith(h + "/"))
+    .sort((a, b) => b.length - a.length)[0] ?? null;
+
   return (
     <div className="flex flex-col h-full px-3 py-4">
       <div className="mb-4 px-3">
@@ -122,7 +135,7 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
             {group.items.map(({ href, label, icon: Icon }) => (
               <Link key={href} href={href} onClick={onNavigate}
                 className={cn("flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground",
-                  path === href ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
+                  activeHref === href ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
                 <Icon className="h-4 w-4 shrink-0" />{label}
               </Link>
             ))}

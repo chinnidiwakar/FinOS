@@ -89,7 +89,10 @@ async def store_policy_document(
     if document_type not in DOCUMENT_TYPES:
         raise HTTPException(status_code=422, detail=f"document_type must be one of {DOCUMENT_TYPES}")
 
-    content = await upload.read()
+    # Read with a hard cap so an oversized upload can't be fully buffered in
+    # memory before the size check rejects it (same pattern as the statement
+    # upload route).
+    content = await upload.read(MAX_DOCUMENT_BYTES + 1)
     safe_name, _ext = validate_document_upload(upload.filename, len(content))
     file_hash = hashlib.sha256(content).hexdigest()
 

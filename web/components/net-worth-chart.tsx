@@ -4,7 +4,7 @@ import {
   Tooltip, XAxis, YAxis,
 } from "recharts";
 import type { NetWorthPoint } from "@/lib/api";
-import { formatINR } from "@/lib/utils";
+import { formatINR, formatINRSigned } from "@/lib/utils";
 
 interface Props { data: NetWorthPoint[] }
 
@@ -12,10 +12,12 @@ function shortDate(d: string) {
   return new Date(d).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
 }
 function fmtY(v: number) {
-  if (v >= 10000000) return `₹${(v / 10000000).toFixed(1)}Cr`;
-  if (v >= 100000)   return `₹${(v / 100000).toFixed(1)}L`;
-  if (v >= 1000)     return `₹${(v / 1000).toFixed(0)}K`;
-  return `₹${v}`;
+  const sign = v < 0 ? "-" : "";
+  const a = Math.abs(v);
+  if (a >= 10000000) return `${sign}₹${(a / 10000000).toFixed(1)}Cr`;
+  if (a >= 100000)   return `${sign}₹${(a / 100000).toFixed(1)}L`;
+  if (a >= 1000)     return `${sign}₹${(a / 1000).toFixed(0)}K`;
+  return `${sign}₹${a}`;
 }
 
 export function NetWorthChart({ data }: Props) {
@@ -47,9 +49,9 @@ export function NetWorthChart({ data }: Props) {
       <div className="flex items-end gap-4 px-1">
         <div>
           <p className="text-xs text-muted-foreground">Your Net Worth</p>
-          <p className="text-2xl font-bold">{formatINR(latestOwn)}</p>
+          <p className="text-2xl font-bold">{formatINRSigned(latestOwn)}</p>
           {latest.net_worth_own != null && latest.net_worth_own !== latest.net_worth && (
-            <p className="text-[11px] text-muted-foreground">Gross {formatINR(latest.net_worth)}</p>
+            <p className="text-[11px] text-muted-foreground">Gross {formatINRSigned(latest.net_worth)}</p>
           )}
         </div>
         <p className={`text-sm font-medium mb-0.5 ${isUp ? "text-positive" : "text-negative"}`}>
@@ -71,7 +73,7 @@ export function NetWorthChart({ data }: Props) {
           <YAxis tickFormatter={fmtY} tick={{ fontSize: 10 }} axisLine={false} tickLine={false} width={56} />
           <Tooltip
             formatter={(v: number, name: string): [string, string] => [
-              formatINR(v),
+              formatINRSigned(v),
               name === "net_worth" ? "Net Worth" : name === "assets" ? "Assets" : "Liabilities",
             ]}
             labelFormatter={(_l, payload) => payload?.[0]?.payload?.date ?? ""}

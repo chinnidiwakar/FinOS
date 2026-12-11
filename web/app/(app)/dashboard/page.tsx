@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { SpendChart } from "@/components/spend-chart";
 import { OnboardingChecklist } from "@/components/onboarding-checklist";
 import { ApiOfflineNotice } from "@/components/api-offline-notice";
-import { formatINR, formatDate, formatRelativeTime } from "@/lib/utils";
+import { formatINR, formatINRSigned, formatDate, formatRelativeTime } from "@/lib/utils";
 import { TrendingDown, Wallet, ArrowLeftRight, CalendarClock, AlertTriangle, PiggyBank } from "lucide-react";
 
 interface ConnectionIssue {
@@ -118,11 +118,11 @@ export default async function DashboardPage() {
               <PiggyBank className="h-4 w-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
-              <p className="text-2xl font-bold">{formatINR(ownNetWorth)}</p>
+              <p className="text-2xl font-bold">{formatINRSigned(ownNetWorth)}</p>
               <p className="text-xs text-muted-foreground mt-1">
                 {ownNetWorth !== grossNetWorth || counterpartyPayable !== 0 || counterpartyReceivable !== 0 ? (
                   <>
-                    Gross {formatINR(grossNetWorth)}
+                    Gross {formatINRSigned(grossNetWorth)}
                     {counterpartyPayable !== 0 && ` · −${formatINR(counterpartyPayable)} held for others`}
                     {counterpartyReceivable !== 0 && ` · +${formatINR(counterpartyReceivable)} owed to you`}
                   </>

@@ -111,9 +111,12 @@ function CardOverrideRow({ card }: { card: HoldingInfo }) {
     if (!nameOnCard && !password) return;
     setLoading(true); setMsg(null);
     try {
+      // Send only the fields the user actually filled in — an omitted field is
+      // left untouched by the API (sending null would clear a previously-saved
+      // value). "Clear all" is the explicit way to remove both.
       await api.statementSecrets.setHoldingOverride(card.id, {
-        name_on_card: nameOnCard || null,
-        password: password || null,
+        ...(nameOnCard ? { name_on_card: nameOnCard } : {}),
+        ...(password ? { password } : {}),
       });
       setStatus({
         name_on_card_set: nameOnCard ? true : status.name_on_card_set,

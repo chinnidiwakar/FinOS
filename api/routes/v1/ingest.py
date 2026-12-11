@@ -43,6 +43,7 @@ Flow:
 """
 
 import logging
+import secrets
 from datetime import datetime
 from uuid import UUID
 
@@ -109,7 +110,9 @@ async def _resolve_ingest_person(db: DB, x_api_key: str | None) -> UUID | None:
         return person.id
 
     global_key = settings.sms_ingest_api_key
-    if global_key and x_api_key == global_key:
+    # Constant-time compare — this is a bearer secret, same class as the login
+    # invite code (auth.py uses secrets.compare_digest for exactly this reason).
+    if global_key and secrets.compare_digest(str(x_api_key), str(global_key)):
         return None  # legacy path — holding-inferred person
 
     raise HTTPException(status_code=401, detail="Invalid API key")

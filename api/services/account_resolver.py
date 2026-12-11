@@ -58,21 +58,28 @@ async def resolve_account(
         if last4:
             stmt = stmt.where(cast(Holding.metadata_["last4"].astext, String) == last4)
     else:
-        # Match savings by full account_number suffix OR by explicit last4 field
-        # (last4 is stored when account was added via the "unknown accounts" suggestion
-        # without a full account number).
-        from sqlalchemy import or_
-        stmt = (
-            select(Holding.id)
-            .where(
-                Holding.holding_type == "savings_account",
-                Holding.is_active.is_(True),
-                or_(
-                    cast(Holding.metadata_["account_number"].astext, String).like(f"%{last4}"),
-                    cast(Holding.metadata_["last4"].astext, String) == last4,
-                ),
-            )
+        # Match savings by full account_number SUFFIX or by explicit last4 field
+        # (last4 is stored when the account was added via the "unknown accounts"
+        # suggestion without a full account number). With no last4 at all (Axis
+        # "debited towards" mandate SMS), fall through to the institution hint,
+        # mirroring the wallet branch — not to "match every savings account".
+        from sqlalchemy import func, or_
+
+        stmt = select(Holding.id).where(
+            Holding.holding_type == "savings_account",
+            Holding.is_active.is_(True),
         )
+        if last4:
+            acct_number = cast(Holding.metadata_["account_number"].astext, String)
+            stmt = stmt.where(
+                or_(
+                    # True suffix match. The old `LIKE '%<last4>'` was a
+                    # *contains* match, so an account whose number merely had
+                    # those digits mid-string could be booked instead.
+                    func.right(acct_number, len(last4)) == last4,
+                    cast(Holding.metadata_["last4"].astext, String) == last4,
+                )
+            )
     if person_id is not None:
         stmt = stmt.where(Holding.person_id == person_id)
     if institution is not None:

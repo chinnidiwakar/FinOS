@@ -24,6 +24,27 @@ router = APIRouter()
 # card's balance still derives from it elsewhere) — this only hides it here.
 _HIDE_CC_PAYMENT_ACK = and_(Transaction.txn_type == TxnType.cc_payment, Transaction.amount > 0)
 
+# CSV formula injection guard. Descriptions come from bank/SMS text, so a
+# merchant name like "=HYPERLINK(...)" (or a leading +, -, @, tab, CR) would be
+# evaluated as a formula when the export is opened in Excel/Sheets. Prefixing a
+# single quote neutralises it while keeping the visible text intact. Numbers
+# are exempt so amounts stay numeric in the sheet.
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value) -> object:
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def _like_contains(term: str):
+    """Case-insensitive "contains" that treats %, _ and \\ in the user's search
+    as literal characters. Without this, searching "50%" matched every row and
+    "_" matched any single character — a silent wrong-results bug."""
+    escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+    return Transaction.description_raw.ilike(f"%{escaped}%", escape="\\")
+
 # Labels update_nature writes into user_category — tracked so clearing the nature
 # can remove the label it added without clobbering a real user-chosen category.
 _NATURE_LABELS = frozenset(v for v in NATURE_CATEGORY_LABELS.values())
@@ -60,7 +81,7 @@ async def get_transactions(
     if to_date:
         base = base.where(Transaction.txn_date <= to_date)
     if search:
-        base = base.where(Transaction.description_raw.ilike(f"%{search}%"))
+        base = base.where(_like_contains(search))
     if categories:
         base = base.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
     if needs_review:
@@ -116,7 +137,7 @@ async def export_csv(
     if to_date:
         q = q.where(Transaction.txn_date <= to_date)
     if search:
-        q = q.where(Transaction.description_raw.ilike(f"%{search}%"))
+        q = q.where(_like_contains(search))
     if needs_review:
         q = q.where(Transaction.needs_review.is_(True))
     q = q.order_by(Transaction.txn_date.desc())
@@ -132,10 +153,10 @@ async def export_csv(
     for txn, account_name in rows:
         writer.writerow([
             txn.txn_date,
-            account_name,
-            txn.description_raw,
-            txn.category or "",
-            txn.user_category or "",
+            _csv_cell(account_name),
+            _csv_cell(txn.description_raw),
+            _csv_cell(txn.category or ""),
+            _csv_cell(txn.user_category or ""),
             txn.amount,
             txn.txn_type.value,
             txn.source_row_hash[:12],

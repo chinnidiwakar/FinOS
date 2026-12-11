@@ -64,3 +64,28 @@ async def test_export_excludes_cc_payment_ack(db_session):
 
     assert "Grocery spend" in body
     assert "Payment received" not in body
+
+
+@pytest.mark.asyncio
+async def test_export_neutralises_csv_formula_injection(db_session):
+    """A description beginning with = + - @ (or tab/CR) must not become a live
+    spreadsheet formula when the CSV is opened in Excel/Sheets."""
+    person, holding = await _make_account(db_session)
+    db_session.add(Transaction(
+        id=uuid.uuid4(), account_id=holding.id, person_id=person.id,
+        txn_date=date(2026, 4, 5), amount=Decimal("-500.00"),
+        description_raw='=HYPERLINK("http://evil.example","click")',
+        txn_type=TxnType.standard, source="statement", source_row_hash=str(uuid.uuid4()),
+    ))
+    await db_session.commit()
+
+    resp = await export_csv(
+        db_session, person.id,
+        account_id=None, from_date=None, to_date=None, search=None, needs_review=False,
+    )
+    body = "".join([chunk async for chunk in resp.body_iterator])
+
+    # Neutralised with a leading apostrophe; the raw "=HYPERLINK" cell must not appear.
+    assert "'=HYPERLINK" in body
+    assert ',=HYPERLINK' not in body
+

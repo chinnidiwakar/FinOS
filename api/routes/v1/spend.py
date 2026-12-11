@@ -2,7 +2,7 @@ import calendar
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import and_, case, func, or_, select
 
 from api.core.deps import DB, PersonID
@@ -34,8 +34,19 @@ _NEEDS_REVIEW = or_(
 
 
 def _month_bounds(month: str) -> tuple[date, date]:
-    year, mo = int(month[:4]), int(month[5:7])
-    return date(year, mo, 1), date(year, mo, calendar.monthrange(year, mo)[1])
+    # Every month query funnels through here, so validating once keeps bad
+    # input a clean 422 instead of an int()/date() ValueError surfacing as a 500.
+    try:
+        if len(month) != 7 or month[4] != "-":
+            raise ValueError
+        year, mo = int(month[:4]), int(month[5:7])
+        if not (1 <= mo <= 12):
+            raise ValueError
+        return date(year, mo, 1), date(year, mo, calendar.monthrange(year, mo)[1])
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=422, detail=f"month must be YYYY-MM (got {month!r})"
+        )
 
 
 def _prev_month(month: str) -> str:
@@ -433,6 +444,7 @@ async def confirm_all(
     result = await db.execute(
         select(Transaction)
         .where(Transaction.person_id == person_id)
+        .where(Transaction.nature.is_(None))  # "not my money" rows are never auto-confirmed
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
         .where(Transaction.category.isnot(None))
@@ -484,9 +496,14 @@ async def get_spend_transactions(
             try:
                 filtered_type = TxnType(txn_type_filter)
             except ValueError:
-                filtered_type = None
-            if filtered_type:
-                q = q.where(Transaction.txn_type == filtered_type).where(Transaction.nature.is_(None))
+                # Previously an unknown value silently fell through to "no type
+                # filter", returning the whole month's outflows under a drill-down
+                # labelled for a type that doesn't exist. Reject it instead.
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"txn_type_filter must be 'expense' or one of {[t.value for t in TxnType]}",
+                )
+            q = q.where(Transaction.txn_type == filtered_type).where(Transaction.nature.is_(None))
     else:
         q = (
             select(Transaction)

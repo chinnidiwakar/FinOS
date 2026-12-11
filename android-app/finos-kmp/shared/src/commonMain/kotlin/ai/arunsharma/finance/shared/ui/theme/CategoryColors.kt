@@ -36,6 +36,7 @@ object CategoryColors {
         "Travel" to Color(0xFF38BDF8),
         "Banking Fees" to Color(0xFF94A3B8),
         "Credit Card Payment" to Color(0xFF94A3B8),
+        "Refund" to Color(0xFF10B981),
         "Subscription" to Color(0xFFD946EF),
         "Lending" to Color(0xFFA855F7),
         "Other" to Color(0xFF9CA3AF),

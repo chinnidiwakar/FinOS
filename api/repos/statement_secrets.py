@@ -84,33 +84,42 @@ async def get_override(
     return overrides.get(str(holding_id), {})
 
 
+_UNSET = object()
+
+
 async def set_override(
     db: AsyncSession,
     person_id: UUID,
     holding_id: UUID,
     *,
-    name_on_card: str | None = None,
-    password: str | None = None,
+    name_on_card: str | None | object = _UNSET,
+    password: str | None | object = _UNSET,
 ) -> None:
     """
-    Set per-holding override fields. Pass None to a field to clear it.
-    Omitting a kwarg leaves its current value unchanged.
+    Set per-holding override fields.
+
+    A field left at the sentinel (not passed) is left unchanged; passing an
+    explicit None clears it. This distinction matters: the settings UI submits
+    only the fields the user filled in, so saving just a password must not wipe
+    an already-saved name-on-card (and vice versa) — the old signature couldn't
+    tell "omitted" from "explicitly cleared" and always cleared.
     """
     row = await _ensure_row(db, person_id)
     overrides = _load_overrides(row)
     key = str(holding_id)
     entry = overrides.get(key, {})
 
-    if name_on_card is not None:
-        entry["name_on_card"] = name_on_card
-    elif "name_on_card" in entry and name_on_card is None:
-        # caller explicitly passed None → clear it
-        entry.pop("name_on_card", None)
+    if name_on_card is not _UNSET:
+        if name_on_card is None:
+            entry.pop("name_on_card", None)
+        else:
+            entry["name_on_card"] = name_on_card
 
-    if password is not None:
-        entry["password"] = password
-    elif "password" in entry and password is None:
-        entry.pop("password", None)
+    if password is not _UNSET:
+        if password is None:
+            entry.pop("password", None)
+        else:
+            entry["password"] = password
 
     if entry:
         overrides[key] = entry

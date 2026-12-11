@@ -56,7 +56,20 @@ async def update_counterparty(
     counterparty_id: UUID, body: CounterpartyUpdate, db: DB, person_id: PersonID
 ):
     cp = await _owned(db, counterparty_id, person_id)
-    if body.name is not None:
+    if body.name is not None and body.name.lower() != cp.name.lower():
+        # (person_id, name) is UNIQUE — renaming onto an existing name used to
+        # raise an IntegrityError → 500. Return the same 409 create() does.
+        clash = (
+            await db.execute(
+                select(Counterparty).where(
+                    Counterparty.person_id == person_id,
+                    func.lower(Counterparty.name) == body.name.lower(),
+                    Counterparty.id != cp.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if clash is not None:
+            raise HTTPException(status_code=409, detail="A counterparty with that name already exists")
         cp.name = body.name
     if body.relationship is not None:
         cp.relationship = body.relationship

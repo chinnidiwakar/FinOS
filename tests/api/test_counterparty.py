@@ -350,6 +350,23 @@ async def test_counterparty_duplicate_name_rejected(db_session, account):
 
 
 @pytest.mark.asyncio
+async def test_counterparty_rename_onto_existing_name_is_409_not_500(db_session, account):
+    from fastapi import HTTPException
+
+    from api.routes.v1.counterparties import create_counterparty, update_counterparty
+    from api.schemas.counterparties import CounterpartyCreate, CounterpartyUpdate
+
+    person, _ = account
+    await create_counterparty(CounterpartyCreate(name="Rahul"), db_session, person.id)
+    other = await create_counterparty(CounterpartyCreate(name="Sister"), db_session, person.id)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        await update_counterparty(other.id, CounterpartyUpdate(name="rahul"), db_session, person.id)
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_assigning_real_category_clears_nature(db_session, account):
     from api.routes.v1.transactions import update_category
     from api.schemas.transactions import CategoryUpdate

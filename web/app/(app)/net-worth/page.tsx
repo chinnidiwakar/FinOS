@@ -5,7 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { BankBadge } from "@/components/bank-badge";
 import { NetWorthChart } from "@/components/net-worth-chart";
 import { ApiOfflineNotice } from "@/components/api-offline-notice";
-import { formatINR, formatDate, formatRelativeTime } from "@/lib/utils";
+import { formatINR, formatINRSigned, formatDate, formatRelativeTime } from "@/lib/utils";
 import { Wallet, CreditCard, Landmark, Boxes } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -137,10 +137,10 @@ export default async function NetWorthPage() {
           <div className="flex flex-wrap items-center justify-between gap-4 mb-5 pb-4 border-b">
             <div>
               <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Your Net Worth</p>
-              <p className="text-2xl font-bold mt-0.5">{formatINR(netWorth)}</p>
+              <p className="text-2xl font-bold mt-0.5">{formatINRSigned(netWorth)}</p>
               {(counterpartyPayable !== 0 || counterpartyReceivable !== 0) && (
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Gross {formatINR(grossNetWorth)}
+                  Gross {formatINRSigned(grossNetWorth)}
                   {counterpartyPayable !== 0 && ` · −${formatINR(counterpartyPayable)} held for others`}
                   {counterpartyReceivable !== 0 && ` · +${formatINR(counterpartyReceivable)} owed to you`}
                 </p>

@@ -169,8 +169,17 @@ def _parse_date(text: str, received_at: datetime) -> date:
             return date(int(m.group(3)), _MON[m.group(2).lower()], int(m.group(1)))
         except (KeyError, ValueError):
             pass
-    # "04-06-26" (DD-MM-YY)
-    m = re.search(r"(\d{2})-(\d{2})-(\d{2})\b", t)
+    # ISO "2026-12-10" — checked first so the DD-MM-YY pattern below can never
+    # grab its tail ("26-12-10" → 2010-12-26).
+    m = re.search(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)", t)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            pass
+    # "04-06-26" (DD-MM-YY). The lookarounds stop it from matching the tail of
+    # an ISO "2026-12-10" (which would otherwise parse as 26-12-10 → 2010-12-26).
+    m = re.search(r"(?<!\d)(\d{2})-(\d{2})-(\d{2})(?!\d)", t)
     if m:
         try:
             yr = 2000 + int(m.group(3))
@@ -178,7 +187,7 @@ def _parse_date(text: str, received_at: datetime) -> date:
         except ValueError:
             pass
     # "06-07-2026" (DD-MM-YYYY, 4-digit year) — Axis's Internal Fund Transfer emails
-    m = re.search(r"\b(\d{2})-(\d{2})-(\d{4})\b", t)
+    m = re.search(r"(?<!\d)(\d{2})-(\d{2})-(\d{4})(?!\d)", t)
     if m:
         try:
             return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))

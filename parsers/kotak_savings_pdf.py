@@ -106,8 +106,8 @@ def _extract_transactions(text: str, opening_balance: Decimal) -> list[ParsedTxn
     # time) — drop any line immediately followed by a recognized header
     # marker, since the name always leads it.
     lines = [
-        l for i, l in enumerate(raw_lines)
-        if not _NOISE_LINE_RE.search(l)
+        line for i, line in enumerate(raw_lines)
+        if not _NOISE_LINE_RE.search(line)
         and not (i + 1 < len(raw_lines) and re.match(r"^Account No\.", raw_lines[i + 1]))
     ]
     blob = "\n".join(lines)

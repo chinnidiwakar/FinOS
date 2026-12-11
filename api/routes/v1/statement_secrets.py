@@ -74,15 +74,18 @@ async def set_override(
 ):
     """
     Set name-on-card and/or explicit password override for a holding.
-    Pass null to clear a field.
+    Only the fields actually present in the request are touched — omitted fields
+    keep their current value; an explicit null clears that field.
     """
-    if body.name_on_card is None and body.password is None:
+    provided = body.model_fields_set
+    if not provided:
         raise HTTPException(status_code=400, detail="Provide name_on_card or password")
-    await repo.set_override(
-        db, person_id, holding_id,
-        name_on_card=body.name_on_card,
-        password=body.password,
-    )
+    updates: dict = {}
+    if "name_on_card" in provided:
+        updates["name_on_card"] = body.name_on_card
+    if "password" in provided:
+        updates["password"] = body.password
+    await repo.set_override(db, person_id, holding_id, **updates)
     await db.commit()
 
 

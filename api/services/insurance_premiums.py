@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.audit import AuditEvent
@@ -206,7 +206,7 @@ async def create_or_update_manual_premium(
 
     await db.flush()
     await _sync_bill_for_premium(db, person_id, policy, premium)
-    await _maybe_advance_policy_next_due(policy, premium)
+    await _maybe_advance_policy_next_due(db, policy, premium)
     db.add(
         AuditEvent(
             event_type="insurance_premium_recorded",
@@ -236,7 +236,7 @@ async def update_premium(
             premium.actual_amount = premium.expected_amount
     await db.flush()
     await _sync_bill_for_premium(db, person_id, policy, premium)
-    await _maybe_advance_policy_next_due(policy, premium)
+    await _maybe_advance_policy_next_due(db, policy, premium)
     db.add(
         AuditEvent(
             event_type="insurance_premium_updated",
@@ -250,17 +250,31 @@ async def update_premium(
     return premium
 
 
-async def _maybe_advance_policy_next_due(policy: InsurancePolicy, premium: PolicyPremium) -> None:
+async def _maybe_advance_policy_next_due(
+    db: AsyncSession, policy: InsurancePolicy, premium: PolicyPremium
+) -> None:
     """Advance next_premium_date when the current scheduled premium is paid; never alter policy_status."""
     if (
         premium.payment_status == "paid"
         and policy.next_premium_date == premium.due_date
         and policy.premium_frequency != "single"
     ):
+        # Anchor on the intended day-of-month, NOT premium.due_date.day. A
+        # monthly policy on the 31st has its February occurrence clamped to the
+        # 28th; anchoring on 28 would silently move every later premium to the
+        # 28th forever. The max day across the policy's generated occurrences
+        # recovers the real anchor (31), falling back to the current day when
+        # there's nothing better to go on.
+        max_day_res = await db.execute(
+            select(func.max(func.extract("day", PolicyPremium.due_date))).where(
+                PolicyPremium.policy_id == policy.id
+            )
+        )
+        anchor_day = int(max_day_res.scalar() or premium.due_date.day)
         nxt = advance_due_date(
             premium.due_date,
             policy.premium_frequency,
-            anchor_day=premium.due_date.day,
+            anchor_day=anchor_day,
         )
         if nxt is not None:
             policy.next_premium_date = nxt

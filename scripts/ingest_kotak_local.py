@@ -35,11 +35,11 @@ def extract_rows():
     text = "\n".join(full_text)
 
     lines = [
-        l for l in text.split("\n")
+        line for line in text.split("\n")
         if not re.search(
             r"Statement Generated|Page \d+ of|^Account Statement|Savings Account Transactions"
             r"|^# Date Description|^Rohan Verma$|^Account No\.",
-            l,
+            line,
         )
     ]
     blob = "\n".join(lines)
