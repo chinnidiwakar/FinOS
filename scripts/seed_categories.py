@@ -190,7 +190,16 @@ RULES = [
     ("CREDIT CARD",            "contains", "Credit Card Payment", None,     100),
 
     # ── EMI ───────────────────────────────────────────────────────────────────
-    ("EMI",                    "contains", "EMI",         None,             100),
+    # Match a real EMI debit, NOT the statement's "EMI-eligible" badge. HDFC
+    # prefixes EMI-eligible *purchases* with a leading "EMI " (e.g.
+    # "EMI OLIVAHYDERABAD"), while genuine EMI rows look like "OFFUS EMI,INT
+    # NBR:…" or "EMI,PRIN NB:…". The old bare contains-rule tagged every
+    # eligible purchase as EMI (and would also match PREMIUM/EMIRATES).
+    (r"\b(?:OFFUS|AGGREGATOR)\s+EMI\b"
+     r"|\bEMI\b\s*[,:]"
+     r"|\bEMI\b\s*[#/-]?\s*\d"
+     r"|\bEMI\s+(?:CONVERSION|DEBIT|PRINCIPAL|INTEREST|PROCNG|PROCESSING|FEE|CHARGES|TXN|TRANSACTION)\b",
+     "regex", "EMI", None, 100),
     ("LOAN PAYMENT",           "contains", "EMI",         None,              95),
     ("ACH.*LOAN",              "regex",    "EMI",         None,              90),
 

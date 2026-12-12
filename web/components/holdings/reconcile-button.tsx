@@ -35,8 +35,13 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
         agg.sms_recovered += res.sms_recovered;
         agg.remaining = res.remaining;
         setProgress({ ...agg });
-        offset += res.still_skipped + res.errors;
-        hasMore = res.remaining > 0;
+        // Advance by every row the batch processed. Counting only
+        // still_skipped+errors under-advanced past recovered rows and could
+        // re-process them forever; a batch that processes nothing but still
+        // reports remaining must also stop rather than spin.
+        const advanced = res.recovered + res.still_skipped + res.errors;
+        offset += advanced;
+        hasMore = res.remaining > 0 && advanced > 0;
       }
       setResult(agg);
       router.refresh();

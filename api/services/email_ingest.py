@@ -796,12 +796,30 @@ async def reconcile_message(
         return await _reconcile_message_inner(
             db, gmail_client, msg_id, person_id, received_at_fallback,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("reconcile: unexpected error for msg %s", msg_id)
         try:
             await db.rollback()
         except Exception:
             pass
+        # Persist the reason: previously the exception was swallowed and the
+        # row was left as a bare "error" with an empty error column, so the
+        # Activity page could never tell you *why* a message failed.
+        try:
+            await db.execute(
+                text(
+                    "UPDATE email_messages SET status = 'error', error = :err "
+                    "WHERE gmail_msg_id = :mid AND person_id = :pid"
+                ),
+                {"err": str(exc)[:1000], "mid": msg_id, "pid": str(person_id)},
+            )
+            await db.commit()
+        except Exception:
+            logger.exception("reconcile: could not persist error for msg %s", msg_id)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
         return "error"
 
 

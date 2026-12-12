@@ -762,38 +762,62 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
     Re-run this person's email + SMS ingest backlog (skipped/unresolved_account/error)
     in small batches so large backlogs never hit HTTP proxy timeouts.
     """
-    sms_recovered = 0
-    if body.include_sms and body.offset == 0:
-        sms_recovered = await _reconcile_sms(db, person_id, last4=body.last4, days=body.days)
+    # An unexpected failure (a transient DB/Gmail error mid-batch) used to
+    # surface as a bare 500 with no clue. Map it to a 502 that says retrying is
+    # safe, and log the traceback for the server logs.
+    try:
+        sms_recovered = 0
+        if body.include_sms and body.offset == 0:
+            sms_recovered = await _reconcile_sms(db, person_id, last4=body.last4, days=body.days)
 
-    conns = [c for c in await connections_repo.list_for_person(db, person_id)
-             if c.provider == "google" and c.status == "active"]
-    if not conns:
-        if body.include_sms:
-            return ReconcileResponse(
-                recovered=sms_recovered,
-                still_skipped=0,
-                errors=0,
-                remaining=0,
-                sms_recovered=sms_recovered,
+        conns = [c for c in await connections_repo.list_for_person(db, person_id)
+                 if c.provider == "google" and c.status == "active"]
+        if not conns:
+            if body.include_sms:
+                return ReconcileResponse(
+                    recovered=sms_recovered,
+                    still_skipped=0,
+                    errors=0,
+                    remaining=0,
+                    sms_recovered=sms_recovered,
+                )
+            raise HTTPException(status_code=424, detail="No active Gmail connection — connect Gmail first")
+
+        try:
+            gmail_client = build_client_for_connection(conns[0])
+        except Exception:
+            logger.exception("ingest/reconcile: could not build Gmail client for person %s", person_id)
+            raise HTTPException(
+                status_code=424,
+                detail="Gmail connection needs reconnecting — the stored token could not be used.",
             )
-        raise HTTPException(status_code=424, detail="No active Gmail connection — connect Gmail first")
 
-    gmail_client = build_client_for_connection(conns[0])
-    counts, remaining = await reconcile_unresolved(
-        db,
-        gmail_client,
-        person_id,
-        last4=body.last4,
-        limit=max(1, min(body.limit, 100)),
-        offset=max(0, body.offset),
-        days=body.days,
-    )
-    email_recovered = counts.get("inserted", 0) + counts.get("merged", 0) + counts.get("duplicate", 0)
-    return ReconcileResponse(
-        recovered=email_recovered + sms_recovered,
-        still_skipped=counts.get("skipped", 0),
-        errors=counts.get("error", 0) + counts.get("unresolved_account", 0),
-        remaining=remaining,
-        sms_recovered=sms_recovered,
-    )
+        counts, remaining = await reconcile_unresolved(
+            db,
+            gmail_client,
+            person_id,
+            last4=body.last4,
+            limit=max(1, min(body.limit, 100)),
+            offset=max(0, body.offset),
+            days=body.days,
+        )
+        email_recovered = counts.get("inserted", 0) + counts.get("merged", 0) + counts.get("duplicate", 0)
+        return ReconcileResponse(
+            recovered=email_recovered + sms_recovered,
+            still_skipped=counts.get("skipped", 0),
+            errors=counts.get("error", 0) + counts.get("unresolved_account", 0),
+            remaining=remaining,
+            sms_recovered=sms_recovered,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("ingest/reconcile: failed for person %s", person_id)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=502,
+            detail="Reconcile failed partway through — check the API logs for the traceback. Retrying is safe.",
+        )

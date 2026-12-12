@@ -427,6 +427,22 @@ Kotlin Multiplatform rewrite — Android live, iOS sharing the same Compose UI c
 Everything below is relative to the **initial public release** (`696b157`).
 Newest first.
 
+### 2026-12-12 — EMI classification + ingest diagnostics
+
+- **EMI.** The seed rule was a bare `contains "EMI"`, so HDFC's EMI-*eligible*
+  purchases (the statement prefixes them with `EMI `, e.g.
+  `EMI OLIVAHYDERABAD`) were classified as EMI transactions — and it also
+  matched `PREMIUM`/`EMIRATES`. The rule now matches genuine EMI debits only
+  (`OFFUS EMI,`, `EMI,INT NBR`, `EMI,PRIN NB`, `EMI CONVERSION`, …), and
+  migration `0033` updates the existing rule and resets the misclassified
+  auto-categories to needs-review. Manual and "not my money" rows are untouched.
+- **Reconcile.** An unexpected mid-batch failure surfaced as a bare 500 with no
+  explanation. It now returns 502 with a clear "retrying is safe" message and
+  logs the traceback; a per-message failure persists its error text so the
+  Activity row says why it failed. The Retry loop advances by every row the
+  batch processed instead of only skipped+errors, and stops on no progress
+  instead of spinning.
+
 ### 2026-12-11 — Hardening pass (audit)
 
 Fixes from a full logic / security / visual-consistency audit. Nothing was
