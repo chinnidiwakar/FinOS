@@ -137,12 +137,25 @@ def _parse_date(raw: str | None) -> date | None:
     if not raw:
         return None
     raw = raw.strip()
-    for fmt in ("%d %b %Y", "%d %B %Y"):
+    for fmt in ("%d %b %Y", "%d %B %Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(raw, fmt).date()
         except ValueError:
             continue
     return None
+
+
+def _parse_ddmmyyyy(raw: str | None) -> date | None:
+    """Airtel's `dueDate: 22/12/2026` header — DD/MM/YYYY with a slash."""
+    if not raw:
+        return None
+    m = re.match(r"\s*(\d{1,2})/(\d{1,2})/(\d{4})", raw.strip())
+    if not m:
+        return None
+    try:
+        return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
 
 
 def _value_after(cells: list[str], label: str) -> str | None:
@@ -320,3 +333,125 @@ def parse_airtel_receipt_amount(html: str) -> Decimal | None:
     text = _plain_text(html)
     m = _AIRTEL_RECEIPT_RE.search(text)
     return _parse_amount(m.group(1)) if m else None
+
+
+# ── Airtel Black (bundled mobile + broadband plan) ────────────────────────────
+#
+# Subject: "Bill for your Airtel Black account - Dec'26"
+# The multipart container carries custom headers with the identity:
+#   homesId: 10101021655236
+#   dueDate: 22/12/2026
+#   eventType: bundling_email
+# Body text: "Bill Amount: Rs. 1296.82 (incl. tax) | Due By: 22-Dec-2026"
+# plus a plan-rental breakdown. The headers carry no amount, so the amount
+# always comes from the body.
+
+_AIRTEL_BLACK_SUBJECT_RE = re.compile(r"Bill for your Airtel Black account", re.IGNORECASE)
+_AIRTEL_BLACK_AMOUNT_RE = re.compile(
+    r"(?:Total amount payable|Bill Amount)\s*[:\-]?\s*(?:₹|Rs\.?)?\s*([\d,]+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_AIRTEL_BLACK_DUE_BODY_RE = re.compile(
+    r"Due\s*(?:Date|By)\s*[:\-]?\s*(\d{1,2}[ -]\w{3}[ -]\d{4})", re.IGNORECASE
+)
+_ACCOUNT_NUMBER_RE = re.compile(
+    r"(?:Account(?:\s*Number)?|Connection\s*(?:Id|ID)|black bill for)\D*?(\d{8,})",
+    re.IGNORECASE,
+)
+
+
+def parse_airtel_black_bill_email(
+    html: str,
+    subject: str,
+    *,
+    due_date_header: str | None = None,
+    homes_id_header: str | None = None,
+) -> BillNotice | None:
+    """
+    Airtel's bundled "Airtel Black" bill (mobile + broadband on one plan,
+    ebill@airtel.com with `eventType: bundling_email`). The connection id
+    arrives in the `homesId` header and the due date in `dueDate`; the amount
+    is only in the body ("Total amount payable: ₹1,296.82").
+    """
+    if not _AIRTEL_BLACK_SUBJECT_RE.search(subject or ""):
+        return None
+
+    text = _plain_text(html)
+    account_ref = (homes_id_header or "").strip()
+    if not account_ref:
+        am = _ACCOUNT_NUMBER_RE.search(text)
+        account_ref = am.group(1) if am else ""
+    if not account_ref:
+        return None
+
+    am = _AIRTEL_BLACK_AMOUNT_RE.search(text)
+    amount = _parse_amount(am.group(1)) if am else None
+    if amount is None:
+        return None
+
+    due_date = _parse_ddmmyyyy(due_date_header)
+    if due_date is None:
+        dm = _AIRTEL_BLACK_DUE_BODY_RE.search(text)
+        if dm:
+            due_date = _parse_date(dm.group(1).replace("-", " "))  # "22 Dec 2026"
+    if due_date is None:
+        return None
+
+    return BillNotice(
+        event="reminder", category="wifi", biller_name="Airtel Black",
+        account_ref=account_ref, amount=amount, due_date=due_date, paid_at=None,
+    )
+
+
+# ── OneCard (getonecard.app) — third-party bill aggregator ────────────────────
+#
+# Subject: "🚨 Southern Power Distribution Company of Telangana Limited Bill Due Soon"
+# Body:    "Your {Biller} ELECTRICITY bill for 100336972 is due in just a few
+#           days. Please review the details below."
+#          "Total amount due: ₹240.0"
+#          "Due date: 2026-12-15"
+
+_ONECARD_SUBJECT_RE = re.compile(r"Bill Due Soon", re.IGNORECASE)
+_ONECARD_BILL_RE = re.compile(
+    r"Your\s+(.+?)\s+(ELECTRICITY)\s+bill\s+for\s+(\S+?)\s+is\s+due",
+    re.IGNORECASE,
+)
+_ONECARD_AMOUNT_RE = re.compile(r"Total amount due:\s*₹?\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
+_ONECARD_DUE_RE = re.compile(r"Due date:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+
+# Only categories confirmed from a real sample; values mirror the Amazon Pay
+# path's `_CATEGORY_ALIASES`. Anything else returns None until seen for real.
+_ONECARD_CATEGORY_MAP = {"electricity": "electricity"}
+
+
+def parse_onecard_bill_email(html: str, subject: str) -> BillNotice | None:
+    """
+    OneCard (One Credit Card) sends BBPS bill reminders for the utility bills
+    its app tracks — a third-party aggregator's view of the same DISCOM bills.
+    The biller name is the DISCOM's full legal name and the account ref is the
+    service/connection number (upsert_bill's `••<ref>` consolidation key).
+    """
+    if not _ONECARD_SUBJECT_RE.search(subject or ""):
+        return None
+    text = _plain_text(html)
+    bm = _ONECARD_BILL_RE.search(text)
+    if not bm:
+        return None
+    category = _ONECARD_CATEGORY_MAP.get(bm.group(2).strip().lower())
+    if category is None:
+        return None
+    account_ref = bm.group(3).strip(" .,")
+    if not account_ref:
+        return None
+
+    am = _ONECARD_AMOUNT_RE.search(text)
+    amount = _parse_amount(am.group(1)) if am else None
+    dm = _ONECARD_DUE_RE.search(text)
+    due_date = _parse_date(dm.group(1)) if dm else None
+    if amount is None or due_date is None:
+        return None
+
+    return BillNotice(
+        event="reminder", category=category, biller_name=bm.group(1).strip(),
+        account_ref=account_ref, amount=amount, due_date=due_date, paid_at=None,
+    )

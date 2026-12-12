@@ -13,8 +13,10 @@ from decimal import Decimal
 
 from parsers.bill_email_parser import (
     parse_airtel_bill_email,
+    parse_airtel_black_bill_email,
     parse_airtel_receipt_amount,
     parse_amazonpay_bill_email,
+    parse_onecard_bill_email,
 )
 
 
@@ -181,3 +183,150 @@ def test_airtel_receipt_amount():
 
 def test_airtel_receipt_no_amount_found():
     assert parse_airtel_receipt_amount("<p>Thanks for choosing Airtel</p>") is None
+
+
+# ── Airtel Black (bundled mobile + broadband) ─────────────────────────────────
+
+def _airtel_black_html(amount: str, due_by: str, account_number: str | None = None) -> str:
+    """Shaped like the real Airtel Black email's HTML body ("Total amount
+    payable: ₹1,296.82 … Due Date: 22 Dec 2026 … Account Number …"). With
+    account_number=None the body must not contain a bill number anywhere —
+    the no-reference case has to be genuinely referenceless."""
+    if account_number:
+        intro = f"<p>Hi Chinni Diwakar! your black bill for {account_number}</p>"
+        plan = f"<p>Your Plan Airtel Black Plan Account Number {account_number}</p>"
+        account_row = f"<tr><td>Account Number</td><td>{account_number}</td></tr>"
+    else:
+        intro = "<p>Hi Chinni Diwakar! your black bill</p>"
+        plan = "<p>Your Plan Airtel Black Plan</p>"
+        account_row = ""
+    return f"""
+    <html><body>
+    {intro}
+    <p>Total amount payable: ₹{amount}</p>
+    <p>Due Date: {due_by}</p>
+    {plan}
+    <p>Statement Period 11 Nov - 10 Dec Statement Date 12 Dec 2026</p>
+    {account_row}
+    <a href="https://i.airtel.in/Black_Payment">To view bill breakup &amp; pay, click here</a>
+    </body></html>
+    """
+
+
+def test_airtel_black_bill_with_headers():
+    """Identity arrives as custom MIME headers; the amount only exists in the body."""
+    notice = parse_airtel_black_bill_email(
+        _airtel_black_html("1296.82", "22-Dec-2026"),
+        "Bill for your Airtel Black account - Dec'26",
+        due_date_header="22/12/2026", homes_id_header="10101021655236",
+    )
+    assert notice is not None
+    assert notice.event == "reminder"
+    assert notice.category == "wifi"
+    assert notice.biller_name == "Airtel Black"
+    assert notice.account_ref == "10101021655236"
+    assert notice.amount == Decimal("1296.82")
+    assert notice.due_date == date(2026, 12, 22)
+
+
+def test_airtel_black_bill_without_headers_falls_back_to_body():
+    notice = parse_airtel_black_bill_email(
+        _airtel_black_html("1296.82", "22-Dec-2026", account_number="10101021655236"),
+        "Bill for your Airtel Black account - Dec'26",
+    )
+    assert notice is not None
+    assert notice.account_ref == "10101021655236"
+    assert notice.amount == Decimal("1296.82")
+    assert notice.due_date == date(2026, 12, 22)
+
+
+def test_airtel_black_bill_preview_text_variant_also_parses():
+    """The mail-client preview text uses a different wording ("Bill Amount:
+    Rs. X (incl. tax) | Due By: …") — both shapes must parse."""
+    html = (
+        "<html><body><p>Airtel Black Bill: Your bill for 10101021655236 dated "
+        "12-Dec-2026 is ready.</p><p>Bill Amount: Rs. 1296.82 (incl. tax) | "
+        "Due By: 22-Dec-2026</p></body></html>"
+    )
+    notice = parse_airtel_black_bill_email(
+        html, "Bill for your Airtel Black account - Dec'26",
+        homes_id_header="10101021655236",
+    )
+    assert notice is not None
+    assert notice.amount == Decimal("1296.82")
+    assert notice.due_date == date(2026, 12, 22)
+
+
+def test_airtel_black_bill_wrong_subject_returns_none():
+    """The generic Wi-Fi/Mobile path owns those subjects — don't hijack them."""
+    notice = parse_airtel_black_bill_email(
+        _airtel_black_html("1296.82", "22-Dec-2026"),
+        "Bill for your Airtel Wi-Fi 01115525064_wifi - July'26",
+        due_date_header="22/12/2026", homes_id_header="10101021655236",
+    )
+    assert notice is None
+
+
+def test_airtel_black_bill_missing_amount_returns_none():
+    notice = parse_airtel_black_bill_email(
+        "<html><body><p>Bill for your Airtel Black account</p></body></html>",
+        "Bill for your Airtel Black account - Dec'26",
+        due_date_header="22/12/2026", homes_id_header="10101021655236",
+    )
+    assert notice is None
+
+
+def test_airtel_black_bill_missing_ref_returns_none():
+    notice = parse_airtel_black_bill_email(
+        _airtel_black_html("1296.82", "22-Dec-2026"),
+        "Bill for your Airtel Black account - Dec'26",
+    )
+    assert notice is None
+
+
+# ── OneCard (third-party bill aggregator) ─────────────────────────────────────
+
+def _onecard_bill_html(biller: str, category: str, account: str, amount: str, due_iso: str) -> str:
+    return f"""
+    <html><body>
+    <span>Your {biller} {category} bill for {account} is due in just a few days.
+    Please review the details below.</span>
+    <span style="font-weight:bold;">Total amount due:&nbsp;₹{amount}</span>
+    <span style="font-weight:bold;">Due date:&nbsp;{due_iso}</span>
+    <a href="https://onecard.example/pay">Pay Now</a>
+    </body></html>
+    """
+
+
+def test_onecard_electricity_bill():
+    notice = parse_onecard_bill_email(
+        _onecard_bill_html(
+            "Southern Power Distribution Company of Telangana Limited",
+            "ELECTRICITY", "100336972", "240.0", "2026-12-15",
+        ),
+        "🚨 Southern Power Distribution Company of Telangana Limited Bill Due Soon",
+    )
+    assert notice is not None
+    assert notice.event == "reminder"
+    assert notice.category == "electricity"
+    assert notice.biller_name == "Southern Power Distribution Company of Telangana Limited"
+    assert notice.account_ref == "100336972"
+    assert notice.amount == Decimal("240.0")
+    assert notice.due_date == date(2026, 12, 15)
+
+
+def test_onecard_non_bill_email_returns_none():
+    notice = parse_onecard_bill_email(
+        "<html><body><p>Your OneCard statement is ready. View your transactions.</p></body></html>",
+        "Your OneCard Monthly Statement",
+    )
+    assert notice is None
+
+
+def test_onecard_unmapped_category_returns_none():
+    """Only categories confirmed from a real sample are mapped."""
+    notice = parse_onecard_bill_email(
+        _onecard_bill_html("Some Water Board", "WATER", "12345678", "99.00", "2026-12-15"),
+        "🚨 Some Water Board Bill Due Soon",
+    )
+    assert notice is None

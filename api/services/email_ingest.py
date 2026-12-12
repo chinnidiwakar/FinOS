@@ -35,8 +35,10 @@ from parsers.bill_email_parser import (
     BillNotice,
     extract_html_body,
     parse_airtel_bill_email,
+    parse_airtel_black_bill_email,
     parse_airtel_receipt_amount,
     parse_amazonpay_bill_email,
+    parse_onecard_bill_email,
 )
 from parsers.email_parser import ParsedEmail, parse_email_raw, extract_email_body
 from parsers.sms_parser import _classify
@@ -207,7 +209,12 @@ def _extract_plain_text(raw: bytes) -> str | None:
 # bills, not bank transaction alerts or statement attachments. Matched by
 # exact sender address (not whole-domain) — airtel.com in particular sends a
 # lot of unrelated marketing mail that shouldn't be pulled into this path.
-_BILL_NOTIFICATION_SENDERS = ("no-reply@amazonpay.in", "ebill@airtel.com", "update@airtel.com")
+_BILL_NOTIFICATION_SENDERS = (
+    "no-reply@amazonpay.in",
+    "ebill@airtel.com",
+    "update@airtel.com",
+    "alert@getonecard.app",   # OneCard: third-party BBPS bill reminders (utility bills)
+)
 
 
 def _is_bill_notification_sender(sender: str) -> bool:
@@ -242,11 +249,29 @@ async def _process_bill_notification(
     if not html:
         return "skipped"
 
+    # Airtel Black carries the connection id and due date as custom MIME
+    # headers on the multipart container ("homesId" / "dueDate") — read them
+    # once here and hand them to the parser. Its body alone has the amount.
+    homes_id = due_date_hdr = None
+    try:
+        import email as _email
+        container = _email.message_from_bytes(raw)
+        homes_id = str(container.get("homesId") or "") or None
+        due_date_hdr = str(container.get("dueDate") or "") or None
+    except Exception:
+        logger.debug("email_ingest: could not read Airtel Black custom headers", exc_info=True)
+
     notice: BillNotice | None = None
     if "amazonpay.in" in sender_lower:
         notice = parse_amazonpay_bill_email(html, subject, received_at.date())
     elif "ebill@airtel.com" in sender_lower:
-        notice = parse_airtel_bill_email(html, subject)
+        # Airtel Black (bundled plan) first — the generic Wi-Fi/Mobile parser
+        # only matches subjects that name a connection id.
+        notice = parse_airtel_black_bill_email(
+            html, subject, due_date_header=due_date_hdr, homes_id_header=homes_id,
+        ) or parse_airtel_bill_email(html, subject)
+    elif "alert@getonecard.app" in sender_lower:
+        notice = parse_onecard_bill_email(html, subject)
     elif "update@airtel.com" in sender_lower:
         # Airtel's payment receipt carries no account reference at all —
         # only an amount, so there's no direct settle_bill_by_account match

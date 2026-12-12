@@ -88,6 +88,31 @@ async def upsert_bill(
     )
     existing = res.scalar_one_or_none()
 
+    # Cross-source consolidation: the same bill often arrives from more than one
+    # source (a DISCOM's own alert, an aggregator like OneCard, Amazon Pay) and
+    # each names the biller differently ("Southern Power Distribution Company of
+    # Telangana Limited ••100336972" vs "TSSPDCL ••100336972"). The `••<account
+    # ref>` suffix is the bill's identity — the exact join key
+    # settle_bill_by_account already matches on — so a same-kind, same-due-date
+    # bill carrying that suffix IS the same bill: refresh it in place instead of
+    # inserting a second row that clutters the Bills page. Scoped to utility
+    # bills on purpose (cc_statement/subscription billers have their own exact
+    # keys, and over-merging those would hide real bills).
+    if existing is None and kind == "utility" and "••" in biller:
+        ref = biller.rsplit("••", 1)[1].strip()
+        if ref:
+            safe_ref = ref.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+            res = await db.execute(
+                select(Bill).where(
+                    Bill.person_id == person_id,
+                    Bill.kind == kind,
+                    Bill.status == "open",
+                    Bill.due_date == due_date,
+                    Bill.biller.like(f"%••{safe_ref}", escape="\\"),
+                )
+            )
+            existing = res.scalars().first()
+
     if existing is not None:
         if (
             existing.status == "paid"
