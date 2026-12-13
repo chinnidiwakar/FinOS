@@ -202,7 +202,7 @@ async def _try_reconcile(db: AsyncSession, person_id: UUID, metadata: dict) -> i
         return None
     try:
         gmail_client = build_client_for_connection(conns[0])
-        counts = await reconcile_unresolved(db, gmail_client, person_id, last4=last4)
+        counts, _ = await reconcile_unresolved(db, gmail_client, person_id, last4=last4)
     except Exception:
         logger.exception("post_holding: reconcile failed for last4=%s (non-fatal)", last4)
         return None

@@ -63,3 +63,22 @@ async def test_post_holding_without_last4_skips_reconcile(db_session, person):
     body = HoldingCreate(holding_type="other", nickname="Misc", metadata={})
     result = await post_holding(body, db_session, person.id)
     assert result.reconciled is None
+
+
+async def test_try_reconcile_unpacks_tuple_from_reconcile_unresolved(db_session, person, monkeypatch):
+    """reconcile_unresolved returns (counts, remaining); _try_reconcile must unpack it."""
+    from types import SimpleNamespace
+    from api.routes.v1 import holdings as holdings_route
+
+    async def fake_list_for_person(db, pid):
+        return [SimpleNamespace(provider="google", status="active")]
+
+    async def fake_reconcile_unresolved(db, client, pid, *, last4=None):
+        return {"inserted": 2, "merged": 1, "skipped": 3}, 0
+
+    monkeypatch.setattr(holdings_route.connections_repo, "list_for_person", fake_list_for_person)
+    monkeypatch.setattr(holdings_route, "build_client_for_connection", lambda conn: object())
+    monkeypatch.setattr(holdings_route, "reconcile_unresolved", fake_reconcile_unresolved)
+
+    recovered = await holdings_route._try_reconcile(db_session, person.id, {"last4": "4163"})
+    assert recovered == 3
