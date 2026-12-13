@@ -36,6 +36,7 @@ except ImportError:
         cc_payment = "cc_payment"
         investment = "investment"
 
+from parsers.base import StatementSummary
 from parsers.reference import extract_reference_value
 
 logger = logging.getLogger(__name__)
@@ -886,3 +887,47 @@ def _parse_from_parts(body: str, sender: str, subject: str, received_at: datetim
     if bank == "yes":
         return _parse_yes(body, subject, received_at)
     return None
+
+
+_AXIS_CC_STMT_EMAIL_RE = re.compile(
+    r"Total\s+Amount\s+Due\s+INR\s+"
+    r"Minimum\s+Amount\s+Due\s*\(INR\)\s+"
+    r"Payment\s+Due\s+Date\s*\(DD-MM-YYYY\)\s+"
+    r"([\d,]+(?:\.\d+)?)\s+Dr\s+"
+    r"([\d,]+(?:\.\d+)?)\s+Dr\s+"
+    r"(\d{2}[/-]\d{2}[/-]\d{4})",
+    re.IGNORECASE,
+)
+_AXIS_STMT_CARD_SUFFIX_RE = re.compile(r"(?:ending\s+XX|XX)(\d{2,4})\b", re.IGNORECASE)
+
+
+def parse_axis_cc_statement_email(body: str, subject: str) -> StatementSummary | None:
+    """
+    Backup parser for Axis Bank CC statement notification email bodies.
+    Extracts Total Amount Due, Minimum Amount Due, and Payment Due Date when
+    the PDF attachment is missing, locked, or fails to parse.
+    """
+    m = _AXIS_CC_STMT_EMAIL_RE.search(body)
+    if not m:
+        return None
+    try:
+        total = Decimal(m.group(1).replace(",", ""))
+        min_due = Decimal(m.group(2).replace(",", ""))
+    except InvalidOperation:
+        return None
+
+    raw_due = m.group(3).replace("-", "/")
+    try:
+        due_date = datetime.strptime(raw_due, "%d/%m/%Y").date()
+    except ValueError:
+        return None
+
+    cm = _AXIS_STMT_CARD_SUFFIX_RE.search(subject)
+    suffix = cm.group(1) if cm else None
+    return StatementSummary(
+        total_due=total,
+        min_due=min_due,
+        due_date=due_date,
+        statement_period="",
+        last4=suffix,
+    )

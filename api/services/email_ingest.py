@@ -40,7 +40,12 @@ from parsers.bill_email_parser import (
     parse_amazonpay_bill_email,
     parse_onecard_bill_email,
 )
-from parsers.email_parser import ParsedEmail, parse_email_raw, extract_email_body
+from parsers.email_parser import (
+    ParsedEmail,
+    extract_email_body,
+    parse_axis_cc_statement_email,
+    parse_email_raw,
+)
 from parsers.sms_parser import _classify
 
 logger = logging.getLogger(__name__)
@@ -656,6 +661,70 @@ async def _process_statement_attachment(
     return "skipped", 0, last4, "Missing DOB or statement unlock password in Settings"
 
 
+async def _try_axis_cc_email_summary_backup(
+    db: AsyncSession,
+    plain_text: str | None,
+    sender: str,
+    subject: str,
+    msg_id: str,
+    person_id: UUID,
+) -> tuple[str | None, Decimal | None] | None:
+    """
+    Fallback when an Axis CC statement email has no usable PDF/XLSX attachment
+    or the attachment failed to parse/unlock: extract the billing summary from
+    the email body so the CC bill is still created and reconciled.
+    """
+    if not plain_text or _bank_from_sender(sender) != "axis":
+        return None
+    summary = parse_axis_cc_statement_email(plain_text, subject)
+    if summary is None:
+        return None
+
+    account_id: UUID | None = None
+    if summary.last4 and len(summary.last4) == 4:
+        account_id = await resolve_account(
+            db, summary.last4, "cc", person_id=person_id, institution="axis",
+        )
+    else:
+        suffix = summary.last4 if summary.last4 and len(summary.last4) == 2 else None
+        account_id = await _resolve_account_by_bank(
+            db, person_id, "axis", suffix, "credit_card",
+        )
+
+    if account_id is None:
+        return None
+
+    holding = await db.get(Holding, account_id)
+    if holding is None:
+        return None
+
+    holding_last4 = (holding.metadata_ or {}).get("last4") or summary.last4
+    biller = f"Axis Bank ••{holding_last4}" if holding_last4 else "Axis Bank"
+    await upsert_bill(
+        db,
+        person_id=person_id,
+        kind="cc_statement",
+        biller=biller,
+        due_date=summary.due_date,
+        amount_due=summary.total_due,
+        min_due=summary.min_due,
+        account_id=holding.id,
+        source="email",
+        source_ref=msg_id,
+        category="credit_card",
+    )
+    await db.commit()
+    try:
+        await reconcile_bills(db, person_id)
+    except Exception:
+        logger.exception("email_ingest: backup bill reconciliation failed for %s (non-fatal)", biller)
+    logger.info(
+        "email_ingest: Axis CC statement summary extracted from email body biller=%s due=%s amount=%s",
+        biller, summary.due_date, summary.total_due,
+    )
+    return holding_last4, summary.total_due
+
+
 async def process_message(
     db: AsyncSession,
     gmail_client: GmailClient,
@@ -744,6 +813,16 @@ async def process_message(
             status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
                 db, gmail_client, msg_id, raw, sender, subject, received_at, person_id
             )
+
+        if status not in _SUCCESS_STATUSES:
+            backup = await _try_axis_cc_email_summary_backup(
+                db, plain_text, sender, subject, msg_id, person_id,
+            )
+            if backup is not None:
+                status = "bill_created"
+                bank = "axis"
+                last4, amount = backup
+                error_msg = None
     except Exception as e:
         err_str = str(e)[:500]
         logger.exception("email_ingest: error processing msg %s", msg_id)
@@ -969,6 +1048,7 @@ async def reconcile_unresolved(
 
     if last4:
         params["last4"] = last4
+        params["suffix_pat"] = f"%XX{last4[-2:]}%"
         total = (await db.execute(
             text(f"""
                 SELECT count(DISTINCT em.gmail_msg_id)
@@ -977,7 +1057,7 @@ async def reconcile_unresolved(
                   ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
                 WHERE em.person_id = :pid
                   AND em.status IN ('skipped', 'unresolved_account', 'error')
-                  AND ie.last4 = :last4
+                  AND (ie.last4 = :last4 OR (ie.last4 IS NULL AND ie.subject ILIKE :suffix_pat))
                   AND (ie.person_id = :pid OR ie.person_id IS NULL)
                   {date_filter}
             """),
@@ -991,7 +1071,7 @@ async def reconcile_unresolved(
                   ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
                 WHERE em.person_id = :pid
                   AND em.status IN ('skipped', 'unresolved_account', 'error')
-                  AND ie.last4 = :last4
+                  AND (ie.last4 = :last4 OR (ie.last4 IS NULL AND ie.subject ILIKE :suffix_pat))
                   AND (ie.person_id = :pid OR ie.person_id IS NULL)
                   {date_filter}
                 ORDER BY em.received_at DESC

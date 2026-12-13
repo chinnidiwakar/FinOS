@@ -193,6 +193,34 @@ async def delete_sms_sender_rule(rule_id: UUID, person_id: PersonID, db: DB) -> 
     return {"deleted": True}
 
 
+async def _upsert_cc_statement_bill_from_sms(
+    db: DB, holding: Holding, summary,
+) -> None:
+    """Upsert a CC statement bill from a parsed statement SMS and reconcile payments."""
+    # Only Axis's SMS carries statement-summary data today (see
+    # parsers/sms_parser.py::parse_statement_sms) — hardcoding the
+    # biller name here matches that.
+    biller = f"Axis Bank ••{summary.last4}"
+    await upsert_bill(
+        db,
+        person_id=holding.person_id,
+        kind="cc_statement",
+        biller=biller,
+        due_date=summary.due_date,
+        amount_due=summary.total_due,
+        min_due=summary.min_due,
+        account_id=holding.id,
+        statement_period=summary.statement_period or None,
+        source="sms",
+        category="credit_card",
+    )
+    await db.commit()
+    try:
+        await reconcile_bills(db, holding.person_id)
+    except Exception:
+        logger.exception("ingest/sms: bill reconciliation failed for %s (non-fatal)", biller)
+
+
 @router.post("/sms", response_model=SMSIngestResponse)
 async def ingest_sms(
     body: SMSIngestRequest,
@@ -217,28 +245,7 @@ async def ingest_sms(
             account_id = await resolve_account(db, summary.last4, "cc", person_id=token_person_id)
             holding = await db.get(Holding, account_id) if account_id else None
             if holding is not None:
-                # Only Axis's SMS carries statement-summary data today (see
-                # parsers/sms_parser.py::parse_statement_sms) — hardcoding the
-                # biller name here matches that.
-                biller = f"Axis Bank ••{summary.last4}"
-                await upsert_bill(
-                    db,
-                    person_id=holding.person_id,
-                    kind="cc_statement",
-                    biller=biller,
-                    due_date=summary.due_date,
-                    amount_due=summary.total_due,
-                    min_due=summary.min_due,
-                    account_id=holding.id,
-                    statement_period=summary.statement_period or None,
-                    source="sms",
-                    category="credit_card",
-                )
-                await db.commit()
-                try:
-                    await reconcile_bills(db, holding.person_id)
-                except Exception:
-                    logger.exception("ingest/sms: bill reconciliation failed for %s (non-fatal)", biller)
+                await _upsert_cc_statement_bill_from_sms(db, holding, summary)
                 await record_event(
                     db,
                     channel="sms",
@@ -251,6 +258,19 @@ async def ingest_sms(
                     received_at=received_at,
                 )
                 return SMSIngestResponse(status="bill_created")
+            await record_event(
+                db,
+                channel="sms",
+                status="unresolved_account",
+                person_id=token_person_id,
+                sender=body.sender,
+                raw_body=body.body,
+                bank="axis",
+                last4=summary.last4,
+                amount=summary.total_due,
+                received_at=received_at,
+            )
+            return SMSIngestResponse(status="unresolved_account")
 
         logger.debug("ingest/sms: skipped non-transaction from %s", body.sender)
         await record_event(
@@ -708,6 +728,20 @@ async def _reconcile_sms(
         received_at = row["received_at"] or datetime.utcnow()
         parsed = parse_sms(raw, sender, received_at)
         if parsed is None:
+            summary = parse_statement_sms(raw, sender, received_at)
+            if summary is None or (last4 and summary.last4 != last4):
+                continue
+            account_id = await resolve_account(db, summary.last4, "cc", person_id=person_id)
+            holding = await db.get(Holding, account_id) if account_id else None
+            if holding is None:
+                continue
+            await _upsert_cc_statement_bill_from_sms(db, holding, summary)
+            await db.execute(
+                text("UPDATE ingest_events SET status = 'bill_created' WHERE id = :eid"),
+                {"eid": str(row["id"])},
+            )
+            await db.commit()
+            recovered += 1
             continue
         if last4 and parsed.account_last4 != last4:
             continue
