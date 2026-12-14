@@ -94,11 +94,14 @@ async def resolve_scheme_code(scheme_name: str) -> str | None:
 
 async def fetch_scheme_nav(scheme_code: str) -> dict[str, Any]:
     """Fetch detailed NAV & trailing returns for `scheme_code` from npsnav.in."""
+    from urllib.parse import quote
     code = scheme_code.strip().upper()
+    if not code or not all(c.isalnum() or c in "-_" for c in code):
+        raise ValueError(f"Invalid NPS scheme_code: {scheme_code!r}")
     cache_key = f"finos:nps:nav:{code}"
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(_DETAILED_URL.format(code=code))
+            resp = await client.get(_DETAILED_URL.format(code=quote(code, safe="")))
         resp.raise_for_status()
         data = resp.json()
         nav = Decimal(str(data["NAV"]))

@@ -91,7 +91,13 @@ async def sync_ppf_pdf(
     password: str | None = Form(default=None),
 ):
     """Parse an HDFC PPF statement PDF and backfill the matching `ppf` holding's balance history."""
-    content = await file.read(20 * 1024 * 1024)
+    max_bytes = 20 * 1024 * 1024
+    suffix = Path(file.filename or "ppf.pdf").suffix.lower() or ".pdf"
+    if suffix != ".pdf":
+        raise HTTPException(status_code=415, detail="Only PDF files are supported")
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         tmp.write(content)
         tmp_path = Path(tmp.name)

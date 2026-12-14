@@ -130,8 +130,12 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
     if len(body.password) < 12:
         raise HTTPException(status_code=400, detail="Password must be at least 12 characters")
 
+    name = body.name.strip()
+    if not name or len(name) > 100:
+        raise HTTPException(status_code=400, detail="Name must be between 1 and 100 characters")
+
     email = body.email.strip().lower()
-    if not email or "@" not in email:
+    if not email or "@" not in email or len(email) > 254:
         raise HTTPException(status_code=400, detail="Invalid email address")
 
     # Check uniqueness
@@ -141,7 +145,7 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
 
     person = Person(
         id=uuid4(),
-        name=body.name.strip(),
+        name=name,
         email=email,
         password_hash=_hash_password(body.password),
         role="user",
@@ -190,8 +194,8 @@ async def logout(request: Request, response: Response):
 
 
 @router.post("/change-password")
-async def change_password(body: ChangePasswordRequest, request: Request, db: DB):
-    """Change password for the currently logged-in account."""
+async def change_password(body: ChangePasswordRequest, request: Request, response: Response, db: DB):
+    """Change password for the currently logged-in account and rotate the session."""
     person = await _load_session_person(request, db)
     if not person:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -204,6 +208,16 @@ async def change_password(body: ChangePasswordRequest, request: Request, db: DB)
 
     person.password_hash = _hash_password(body.new_password)
     await db.commit()
+
+    old_token = request.cookies.get(COOKIE_NAME)
+    try:
+        redis = await get_redis()
+        if old_token:
+            await invalidate_session(redis, old_token)
+        new_token = await create_session(redis, person.id)
+        _set_session_cookie(response, new_token, request)
+    except Exception:
+        pass
     return {"ok": True}
 
 

@@ -246,6 +246,15 @@ async def upload_policy_document(
     return PolicyDocumentRead.model_validate(doc)
 
 
+_SAFE_DOWNLOAD_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
 @router.get("/documents/{doc_id}/download")
 async def download_policy_document(doc_id: UUID, person_id: PersonID, db: DB):
     found = await doc_service.get_document_for_person(db, person_id, doc_id)
@@ -257,9 +266,10 @@ async def download_policy_document(doc_id: UUID, person_id: PersonID, db: DB):
         raise HTTPException(status_code=404, detail="Document file missing from storage")
     doc_service.record_document_download_audit(db, person_id, doc)
     await db.commit()
+    media_type = _SAFE_DOWNLOAD_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
     return FileResponse(
         path=str(path),
-        media_type=doc.content_type or "application/octet-stream",
+        media_type=media_type,
         filename=doc.document_name,
     )
 

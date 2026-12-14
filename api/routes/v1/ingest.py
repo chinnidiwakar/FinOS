@@ -112,6 +112,8 @@ async def _resolve_ingest_person(db: DB, x_api_key: str | None) -> UUID | None:
 
     person = await persons_repo.get_by_sms_token(db, x_api_key)
     if person is not None:
+        if not person.is_active:
+            raise HTTPException(status_code=403, detail="Account disabled")
         return person.id
 
     global_key = settings.sms_ingest_api_key

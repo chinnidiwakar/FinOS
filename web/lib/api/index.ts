@@ -35,6 +35,9 @@ export function buildApi(options?: { sessionCookie?: string }) {
       const body = await res.text();
       throw new Error(`${res.status}: ${body}`);
     }
+    if (res.status === 204) {
+      return undefined as T;
+    }
     return res.json() as Promise<T>;
   }
 
@@ -59,8 +62,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
       update: (id: string, body: { nickname?: string; institution?: string | null; is_active?: boolean; metadata?: Record<string, unknown> }) =>
         f<Holding>(`/holdings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
       delete: (id: string) =>
-        fetch(`${baseUrl}/holdings/${id}`, { method: "DELETE" })
-          .then(res => { if (!res.ok && res.status !== 204) throw new Error(`${res.status}`); }),
+        f<void>(`/holdings/${id}`, { method: "DELETE" }),
       addValuation: (id: string, body: { value: number; as_of_date?: string }) =>
         f<Holding>(`/holdings/${id}/valuations`, { method: "POST", body: JSON.stringify(body) }),
       autoValuation: (id: string) =>
@@ -119,8 +121,7 @@ export function buildApi(options?: { sessionCookie?: string }) {
       update: (id: string, body: { name?: string; relationship?: string | null }) =>
         f<Counterparty>(`/counterparties/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
       remove: (id: string) =>
-        fetch(`${baseUrl}/counterparties/${id}`, { method: "DELETE" })
-          .then(res => { if (!res.ok && res.status !== 204) throw new Error(`${res.status}`); }),
+        f<void>(`/counterparties/${id}`, { method: "DELETE" }),
     },
     dashboard: {
       summary: () => f<DashboardSummary>("/dashboard/summary"),

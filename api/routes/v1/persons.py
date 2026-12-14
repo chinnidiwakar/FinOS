@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select, text
 
 from api.core.deps import DB, AdminPerson
@@ -9,6 +10,10 @@ from api.repos.persons import list_persons
 from api.schemas.persons import PersonRead
 
 router = APIRouter()
+
+
+class PersonUpdate(BaseModel):
+    is_active: bool | None = None
 
 
 @router.get("", response_model=list[PersonRead])
@@ -20,7 +25,7 @@ async def get_persons(_admin: AdminPerson, db: DB):
 @router.patch("/{person_id}")
 async def update_person(
     person_id: UUID,
-    body: dict,
+    body: PersonUpdate,
     _admin: AdminPerson,
     db: DB,
 ):
@@ -33,8 +38,8 @@ async def update_person(
     if not person:
         raise HTTPException(status_code=404, detail="Person not found")
 
-    if "is_active" in body:
-        person.is_active = bool(body["is_active"])
+    if body.is_active is not None:
+        person.is_active = body.is_active
 
     await db.commit()
     return {

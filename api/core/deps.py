@@ -19,6 +19,13 @@ from api.core.database import get_db
 from api.core.session import COOKIE_NAME, validate_session
 
 
+async def _is_person_active(db: AsyncSession, person_id: UUID) -> bool:
+    from api.models.persons import Person
+    result = await db.execute(select(Person.is_active).where(Person.id == person_id))
+    active = result.scalar_one_or_none()
+    return bool(active)
+
+
 async def get_person_id(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -32,7 +39,11 @@ async def get_person_id(
             redis = await get_redis()
             pid   = await validate_session(redis, session_token)
             if pid:
+                if not await _is_person_active(db, pid):
+                    raise HTTPException(status_code=403, detail="Account disabled")
                 return pid
+        except HTTPException:
+            raise
         except Exception:
             pass   # Redis unavailable — fall through to MCP token check
 
@@ -44,6 +55,10 @@ async def get_person_id(
         from api.repos import persons as persons_repo
         person = await persons_repo.get_by_mcp_token(db, token)
         if person:
+            if not person.is_active:
+                raise HTTPException(status_code=403, detail="Account disabled")
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                raise HTTPException(status_code=403, detail="MCP tokens are read-only")
             from api.repos.audit import log_mcp_call
             await log_mcp_call(db, person.id, request.method, request.url.path)
             return person.id
@@ -77,7 +92,7 @@ async def _require_admin_dep(
 
     result = await db.execute(select(Person).where(Person.id == pid))
     person = result.scalar_one_or_none()
-    if not person or person.role != "admin":
+    if not person or not person.is_active or person.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return person
 

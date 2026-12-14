@@ -62,3 +62,15 @@ def test_session_cookie_secure_when_forwarded_proto_https(monkeypatch):
     )
     header = resp.headers["set-cookie"].lower()
     assert "; secure" in header
+
+
+def test_category_rule_update_rejects_invalid_pattern_type_and_regex():
+    import pytest
+    from pydantic import ValidationError
+    from api.schemas.categories import CategoryRuleUpdate
+
+    with pytest.raises(ValidationError):
+        CategoryRuleUpdate(pattern_type="bogus")
+
+    with pytest.raises(ValidationError):
+        CategoryRuleUpdate(pattern_type="regex", pattern="[unclosed")

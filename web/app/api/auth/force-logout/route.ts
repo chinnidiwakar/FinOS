@@ -5,17 +5,24 @@ import type { NextRequest } from "next/server";
 // expires. We can't delete httpOnly cookies from JS, so we route through here
 // first: delete the cookie, then send the browser to /login.
 export async function GET(request: NextRequest) {
-  const from = request.nextUrl.searchParams.get("from") ?? "/dashboard";
-  // Self-hosted Next.js Route Handlers (unlike middleware) don't reliably
-  // derive request.url's origin from the incoming Host header behind a
-  // reverse proxy — it was falling back to http://localhost:3000 in prod,
-  // bouncing every expired-session redirect to the wrong host. Build the
-  // origin from the actual proxy headers instead (nginx forwards both).
-  const proto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
+  const rawFrom = request.nextUrl.searchParams.get("from") ?? "/dashboard";
+  const from = rawFrom.startsWith("/") && !rawFrom.startsWith("//") ? rawFrom : "/dashboard";
+
+  // Derive origin safely: prefer PUBLIC_BASE_URL if configured, otherwise use
+  // the Host header (nginx sets Host $host; never trust arbitrary X-Forwarded-Host).
+  let origin: string;
+  if (process.env.PUBLIC_BASE_URL) {
+    origin = new URL(process.env.PUBLIC_BASE_URL).origin;
+  } else {
+    const rawProto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+    const proto = rawProto === "https" ? "https" : "http";
+    const host = request.headers.get("host") ?? request.nextUrl.host;
+    origin = `${proto}://${host}`;
+  }
+
   const loginUrl = new URL(
     `/login?from=${encodeURIComponent(from)}&reason=session_expired`,
-    `${proto}://${host}`,
+    origin,
   );
   const res = NextResponse.redirect(loginUrl);
   res.cookies.delete("finos_session");

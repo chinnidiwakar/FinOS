@@ -89,6 +89,22 @@ class CategoryRuleUpdate(BaseModel):
     priority: int | None = None
     is_active: bool | None = None
 
+    @field_validator("pattern_type")
+    @classmethod
+    def validate_pattern_type(cls, v: str | None) -> str | None:
+        if v is not None and v not in VALID_PATTERN_TYPES:
+            raise ValueError(f"pattern_type must be one of {VALID_PATTERN_TYPES}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_regex_compiles(self) -> "CategoryRuleUpdate":
+        if self.pattern_type == "regex" and self.pattern is not None:
+            try:
+                re.compile(self.pattern)
+            except re.error as e:
+                raise ValueError(f"Invalid regex pattern: {e}")
+        return self
+
 
 class ApplyResult(BaseModel):
     rules_applied: int

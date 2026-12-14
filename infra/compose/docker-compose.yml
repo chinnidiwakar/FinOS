@@ -130,8 +130,8 @@ services:
     env_file:
       - .env
     volumes:
-      - parser_input:/input:ro     # PDFs dropped here by ingestion service
-      - parser_output:/output      # Parsed JSON written here
+      - parser_input:/input        # PDFs dropped here by ingestion service; moved to /output on completion
+      - parser_output:/output      # Parsed JSON / archived PDFs written here
     depends_on:
       redis:
         condition: service_healthy

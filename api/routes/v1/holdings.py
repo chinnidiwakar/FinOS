@@ -64,8 +64,13 @@ async def upload_metal_invoice(
     from parsers.mmtc_pamp_pdf import parse_mmtc_pamp_invoice
     from sync.precious_metals_sync import sync_mmtc_pamp_invoice
 
-    content = await file.read()
-    suffix = Path(file.filename or "invoice.pdf").suffix or ".pdf"
+    max_bytes = 20 * 1024 * 1024
+    suffix = Path(file.filename or "invoice.pdf").suffix.lower() or ".pdf"
+    if suffix != ".pdf":
+        raise HTTPException(status_code=415, detail="Only PDF files are supported")
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(content)
         tmp_path = Path(tmp.name)
@@ -126,8 +131,13 @@ async def upload_nps_statement(
     from parsers.nps_statement_pdf import parse_protean_nps_pdf
     from sync.nps_sync import sync_nps_statement
 
-    content = await file.read()
-    suffix = Path(file.filename or "nps.pdf").suffix or ".pdf"
+    max_bytes = 20 * 1024 * 1024
+    suffix = Path(file.filename or "nps.pdf").suffix.lower() or ".pdf"
+    if suffix != ".pdf":
+        raise HTTPException(status_code=415, detail="Only PDF files are supported")
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(content)
         tmp_path = Path(tmp.name)

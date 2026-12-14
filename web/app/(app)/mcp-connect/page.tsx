@@ -41,6 +41,9 @@ function ConnectContent() {
         action === "approve"
           ? await api.mcp.approveAuthorization(requestId)
           : await api.mcp.denyAuthorization(requestId);
+      if (!redirect_uri.startsWith("https://") && !redirect_uri.startsWith("http://")) {
+        throw new Error("Invalid redirect URI scheme");
+      }
       window.location.href = redirect_uri;
     } catch {
       setError("Something went wrong. Ask claude.ai to reconnect.");

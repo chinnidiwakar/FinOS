@@ -132,3 +132,27 @@ async def test_mcp_call_is_audit_logged(client, db_session):
     assert len(events) == 1
     assert events[0].payload == {"method": "GET", "path": "/v1/dashboard/summary"}
     assert events[0].actor == "mcp"
+
+
+async def test_mcp_token_is_read_only(client, db_session):
+    person = Person(id=uuid.uuid4(), name="Grace")
+    db_session.add(person)
+    await db_session.commit()
+    token = await persons_repo.ensure_mcp_token(db_session, person.id)
+
+    r = await client.post(
+        "/v1/holdings",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"holding_type": "savings_account", "nickname": "Test"},
+    )
+    assert r.status_code == 403
+
+
+async def test_disabled_person_mcp_token_rejected(client, db_session):
+    person = Person(id=uuid.uuid4(), name="Heidi", is_active=False)
+    db_session.add(person)
+    await db_session.commit()
+    token = await persons_repo.ensure_mcp_token(db_session, person.id)
+
+    r = await client.get("/v1/holdings", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 403

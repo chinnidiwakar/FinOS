@@ -45,11 +45,20 @@ def _check_owned(rule, person_id: UUID) -> None:
 
 @router.patch("/rules/{rule_id}", response_model=CategoryRuleRead)
 async def patch_rule(rule_id: UUID, body: CategoryRuleUpdate, db: DB, person_id: PersonID):
+    import re
     rule = await get_rule(db, rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found")
     _check_owned(rule, person_id)
-    return await update_rule(db, rule, **{k: v for k, v in body.model_dump().items() if v is not None})
+    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    eff_type = updates.get("pattern_type", rule.pattern_type)
+    eff_pat = updates.get("pattern", rule.pattern)
+    if eff_type == "regex":
+        try:
+            re.compile(eff_pat)
+        except re.error as e:
+            raise HTTPException(status_code=422, detail=f"Invalid regex pattern: {e}")
+    return await update_rule(db, rule, **updates)
 
 
 @router.delete("/rules/{rule_id}", status_code=204)

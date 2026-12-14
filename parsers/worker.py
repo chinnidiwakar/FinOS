@@ -100,7 +100,11 @@ def _push_to_queue(r: redis_lib.Redis, holding_id: str, person_id: str, source_f
 
 
 def _archive(pdf: Path, meta: Path, holding_id: str) -> None:
-    dest = OUTPUT_DIR / holding_id
+    import uuid
+    safe_holding_id = str(uuid.UUID(holding_id))
+    dest = (OUTPUT_DIR / safe_holding_id).resolve()
+    if not dest.is_relative_to(OUTPUT_DIR.resolve()):
+        raise ValueError(f"Invalid holding_id for archive: {holding_id!r}")
     dest.mkdir(parents=True, exist_ok=True)
     shutil.move(str(pdf), dest / pdf.name)
     shutil.move(str(meta), dest / meta.name)
