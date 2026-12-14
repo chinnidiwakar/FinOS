@@ -24,7 +24,15 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
     setResult(null);
     setProgress(null);
     try {
-      const agg: ReconcileResult = { recovered: 0, still_skipped: 0, errors: 0, remaining: 0, sms_recovered: 0 };
+      const agg: ReconcileResult = {
+        recovered: 0,
+        still_skipped: 0,
+        errors: 0,
+        remaining: 0,
+        sms_recovered: 0,
+        sms_still_skipped: 0,
+        sms_errors: 0,
+      };
       let offset = 0;
       let hasMore = true;
       while (hasMore) {
@@ -33,6 +41,10 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
         agg.still_skipped += res.still_skipped;
         agg.errors += res.errors;
         agg.sms_recovered += res.sms_recovered;
+        if (offset === 0) {
+          agg.sms_still_skipped = res.sms_still_skipped ?? 0;
+          agg.sms_errors = res.sms_errors ?? 0;
+        }
         agg.remaining = res.remaining;
         setProgress({ ...agg });
         // Advance by every row the batch processed. Counting only
@@ -62,7 +74,7 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
       </Button>
       {result && (
         <p className="text-xs text-muted-foreground">
-          Recovered {result.recovered}, still skipped {result.still_skipped}
+          Recovered {result.recovered} ({result.sms_recovered} SMS), still skipped {result.still_skipped}
           {result.errors > 0 ? `, ${result.errors} error${result.errors === 1 ? "" : "s"}` : ""}
         </p>
       )}

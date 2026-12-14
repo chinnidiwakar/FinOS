@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.holdings import Holding
 from api.repos.bills import upsert_bill
+from api.repos.holdings import upsert_holding_valuation
 from api.services.account_resolver import resolve_account
 from api.services.bills import reconcile_bills, settle_bill_by_account
 from api.services.categorization import apply_rules_to_txn
@@ -39,11 +40,13 @@ from parsers.bill_email_parser import (
     parse_airtel_receipt_amount,
     parse_amazonpay_bill_email,
     parse_onecard_bill_email,
+    parse_onecard_statement_email,
 )
 from parsers.email_parser import (
     ParsedEmail,
     extract_email_body,
     parse_axis_cc_statement_email,
+    parse_balance_email,
     parse_email_raw,
 )
 from parsers.sms_parser import _classify
@@ -60,7 +63,7 @@ _POLL_QUERY = (
     " OR credit_cards@icici.bank.in OR cards@icici.bank.in"
     " OR services@custcomm.icicibank.com OR services@customer.icici.bank.in"
     " OR services@customercomm.icicibank.com OR services@custcomm.icici.bank.in"
-    " OR scapiacards@federalbank.co.in"
+    " OR scapiacards@federalbank.co.in OR statement@getonecard.app"
     " OR donotreply@camsonline.com"
     " OR no-reply@amazonpay.in OR ebill@airtel.com OR update@airtel.com)"
     " -label:finos/ok -label:finos/processed"
@@ -118,6 +121,7 @@ _DISCOVERY_DOMAINS = [
     "@fampay.in",
     "@niyo.co",
     "@onecard.app",
+    "@getonecard.app",
     "@go-scapia.com",
     "@slicepay.in",
     "@proteantech.in",
@@ -342,6 +346,19 @@ async def _process_txn_alert(
     """
     parsed: ParsedEmail | None = parse_email_raw(raw, sender, subject, received_at)
     if parsed is None:
+        bal = parse_balance_email(raw, sender, subject, received_at)
+        if bal is not None:
+            account_id = await resolve_account(
+                db, bal.account_last4, bal.account_kind,
+                person_id=person_id, institution=bal.bank,
+            )
+            if account_id is None:
+                return ("unresolved_account", None, bal.bank, bal.account_last4,
+                        bal.balance, None, None)
+            await upsert_holding_valuation(db, account_id, bal.as_of_date, bal.balance)
+            await db.commit()
+            return ("reconciled", None, bal.bank, bal.account_last4,
+                    bal.balance, None, None)
         return "skipped", None, None, None, None, None, None
 
     account_id = await resolve_account(
@@ -787,13 +804,50 @@ async def process_message(
     error_msg: str | None = None
 
     try:
-        if _is_bill_notification_sender(sender):
+        if "statement@getonecard.app" in sender.lower():
+            html = extract_html_body(raw)
+            summary = parse_onecard_statement_email(html, subject) if html else None
+            if summary is not None:
+                account_id = await _resolve_account_by_bank(db, person_id, "federal", None, "credit_card")
+                holding = await db.get(Holding, account_id) if account_id else None
+                if holding is not None:
+                    holding_last4 = (holding.metadata_ or {}).get("last4")
+                    biller = f"Federal Bank ••{holding_last4}" if holding_last4 else "Federal Bank"
+                    await upsert_bill(
+                        db,
+                        person_id=person_id,
+                        kind="cc_statement",
+                        biller=biller,
+                        due_date=summary.due_date,
+                        amount_due=summary.total_due,
+                        min_due=summary.min_due,
+                        account_id=holding.id,
+                        source="email",
+                        source_ref=msg_id,
+                        category="credit_card",
+                    )
+                    await db.commit()
+                    try:
+                        await reconcile_bills(db, person_id)
+                    except Exception:
+                        logger.exception("email_ingest: OneCard bill reconciliation failed (non-fatal)")
+                    status = "bill_created"
+                    bank = "federal"
+                    last4 = holding_last4
+                    amount = summary.total_due
+        elif _is_bill_notification_sender(sender):
             # Checked first: Airtel's payment-receipt email carries a PDF
             # attachment too, which would otherwise be wrongly routed into
             # the bank-statement path below (bank="unknown" for airtel.com,
             # so it'd just land unresolved — but the bill-notification body
             # itself is the real signal here, not the PDF).
             status = await _process_bill_notification(db, raw, sender, subject, received_at, person_id)
+            if status == "skipped" and "amazonpay.in" in sender.lower():
+                # Not a BBPS utility bill — check if it's an Amazon Pay wallet
+                # merchant payment (e.g. Swiggy) that won't appear elsewhere.
+                status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(
+                    db, gmail_client, msg_id, raw, sender, subject, received_at, person_id
+                )
         elif statement_attachments:
             bank = _bank_from_sender(sender)
             for filename, content in statement_attachments:

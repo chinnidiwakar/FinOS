@@ -247,6 +247,8 @@ export function buildApi(options?: { sessionCookie?: string }) {
             include_sms: opts?.include_sms ?? true,
           }),
         }),
+      retryEvent: (eventId: string) =>
+        f<{ status: string }>(`/ingest/events/${eventId}/retry`, { method: "POST" }),
       smsSenders: {
         list: () => f<SmsSenderRule[]>("/ingest/sms/senders/manage"),
         create: (body: { sender_pattern: string; provider: string; kind: "bank" | "wallet" }) =>
@@ -522,6 +524,8 @@ export interface ReconcileResult {
   errors: number;
   remaining: number;
   sms_recovered: number;
+  sms_still_skipped?: number;
+  sms_errors?: number;
 }
 
 export interface HealthPolicyDetails {

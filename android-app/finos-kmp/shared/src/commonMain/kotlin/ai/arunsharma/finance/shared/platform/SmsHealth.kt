@@ -6,3 +6,12 @@ package ai.arunsharma.finance.shared.platform
 // silently in the background otherwise, sometimes for weeks before anyone
 // notices (see docs/ctx/sms.md incident history).
 expect fun checkSmsHealth(): List<String>
+
+data class SmsBackfillResult(
+    val matched: Int,
+    val forwarded: Int,
+    val failed: Int,
+    val error: String? = null,
+)
+
+expect suspend fun syncRecentSms(days: Int = 7): SmsBackfillResult

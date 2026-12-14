@@ -36,7 +36,7 @@ except ImportError:
         cc_payment = "cc_payment"
         investment = "investment"
 
-from parsers.base import StatementSummary
+from parsers.base import BalanceSnapshot, StatementSummary
 from parsers.reference import extract_reference_value
 
 logger = logging.getLogger(__name__)
@@ -236,6 +236,8 @@ def _bank_from_sender(sender: str) -> str | None:
         return "icici"
     if "yes.bank" in s or "yesbank" in s:
         return "yes"
+    if "amazonpay" in s:
+        return "amazon"
     return None
 
 
@@ -845,6 +847,7 @@ _TXN_SUBJECT_PATS = [
     re.compile(r"\bstanding\s+instruction\b", re.I),
     re.compile(r"\baccount\s+update\s+for\s+your\b", re.I),
     re.compile(r"\bInternal\s+Fund\s+Transfer\b.*?\binitiated\b", re.I),
+    re.compile(r"\bYour\s+payment\s+of\b.*?\bwas\s+successful\b", re.I),
 ]
 
 def _is_txn_email(subject: str, body: str) -> bool:
@@ -886,7 +889,82 @@ def _parse_from_parts(body: str, sender: str, subject: str, received_at: datetim
         return _parse_icici(body, subject, received_at)
     if bank == "yes":
         return _parse_yes(body, subject, received_at)
+    if bank == "amazon":
+        return _parse_amazonpay(body, subject, received_at)
     return None
+
+
+def _parse_amazonpay(body: str, subject: str, received_at: datetime) -> ParsedEmail | None:
+    """
+    Amazon Pay merchant checkout payment (paid using Amazon Pay balance):
+      Subject: "Your payment of ₹ 423.0 to SWIGGY was successful"
+      Body:    "Hi Chinni, Your payment to SWIGGY is Approved. Amount: ₹423.0 Payment date: ..."
+    """
+    m_subj = re.search(
+        r"Your\s+payment\s+of\s*₹?\s*([\d,]+(?:\.\d+)?)\s+to\s+(.+?)\s+was\s+successful",
+        subject, re.I,
+    )
+    m_body = re.search(
+        r"Your\s+payment\s+to\s+(.+?)\s+is\s+Approved\.\s*Amount:\s*₹?\s*([\d,]+(?:\.\d+)?)",
+        body, re.I,
+    )
+    if m_subj:
+        amt = _parse_amount(m_subj.group(1))
+        merchant = m_subj.group(2).strip()
+    elif m_body:
+        merchant = m_body.group(1).strip()
+        amt = _parse_amount(m_body.group(2))
+    else:
+        return None
+    if not amt:
+        return None
+    return ParsedEmail(
+        amount=amt,
+        txn_type=TxnType.standard,
+        direction="debit",
+        txn_date=received_at.date(),
+        account_last4="",
+        account_kind="wallet",
+        bank="amazon",
+        merchant=merchant,
+        txn_ref=None,
+        description_raw=body or subject,
+    )
+
+
+def parse_balance_email(raw_bytes: bytes, sender: str, subject: str, received_at: datetime) -> BalanceSnapshot | None:
+    """
+    Parse a balance-only account update email (no transaction) into BalanceSnapshot.
+    Example (HDFC):
+      Subject: "View: Account update for your HDFC Bank A/c"
+      Body:    "The available balance in your account ending XX6816 is Rs. INR 16,119.56 as of 10-DEC-26."
+    """
+    if _bank_from_sender(sender) != "hdfc":
+        return None
+    if "account update" not in (subject or "").lower():
+        return None
+    body = extract_email_body(raw_bytes)
+    m = re.search(
+        r"available\s+balance\s+in\s+your\s+account\s+ending\s+XX(\d{4})\s+"
+        r"is\s+Rs\.?\s*INR\s+([\d,]+(?:\.\d+)?)\s+as\s+of\s+(\d{2}-[A-Z]{3}-\d{2})",
+        body, re.I,
+    )
+    if not m:
+        return None
+    bal = _parse_amount(m.group(2))
+    if bal is None:
+        return None
+    try:
+        as_of = datetime.strptime(m.group(3), "%d-%b-%y").date()
+    except ValueError:
+        as_of = received_at.date()
+    return BalanceSnapshot(
+        bank="hdfc",
+        account_last4=m.group(1),
+        as_of_date=as_of,
+        balance=bal,
+        account_kind="savings",
+    )
 
 
 _AXIS_CC_STMT_EMAIL_RE = re.compile(

@@ -29,6 +29,16 @@ class StatementSummary:
     last4: str | None = None       # card/account last-4 if extractable from the PDF
 
 
+@dataclass
+class BalanceSnapshot:
+    """Point-in-time account balance alert (updates holding_valuations, no txn row)."""
+    bank: str
+    account_last4: str
+    as_of_date: date
+    balance: Decimal
+    account_kind: str = "savings"
+
+
 class BaseParser(ABC):
     bank_name: str | None = None  # Override in subclasses to populate bill.biller
     account_type: str | None = None  # "credit_card" | "savings_account" | None

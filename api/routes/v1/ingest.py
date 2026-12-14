@@ -69,7 +69,12 @@ from api.services.parser_gaps import annotate as _annotate_gap
 from api.services.account_resolver import resolve_account
 from api.services.bills import reconcile_bills
 from api.services.categorization import apply_rules_to_txn
-from api.services.email_ingest import build_client_for_connection, reconcile_unresolved
+from api.services.email_ingest import (
+    _resolve_account_by_bank,
+    build_client_for_connection,
+    reconcile_message,
+    reconcile_unresolved,
+)
 from api.services.ingest_log import record_event
 from api.services.matcher import Candidate, match_or_insert
 from api.repos import connections as connections_repo
@@ -77,7 +82,7 @@ from api.repos import sms_sender_rules as sms_sender_rules_repo
 from api.repos.bills import upsert_bill
 from api.repos.holdings import upsert_holding_valuation
 from parsers.email_parser import NO_ACCOUNT_SENTINEL
-from parsers.sms_parser import parse_sms, parse_statement_sms
+from parsers.sms_parser import parse_balance_sms, parse_sms, parse_statement_sms
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -193,14 +198,32 @@ async def delete_sms_sender_rule(rule_id: UUID, person_id: PersonID, db: DB) -> 
     return {"deleted": True}
 
 
+async def _resolve_statement_sms_holding(
+    db: DB, person_id: UUID, summary,
+) -> Holding | None:
+    if summary.last4:
+        account_id = await resolve_account(db, summary.last4, "cc", person_id=person_id)
+    else:
+        account_id = await _resolve_account_by_bank(db, person_id, "federal", None, "credit_card")
+    return await db.get(Holding, account_id) if account_id else None
+
+
 async def _upsert_cc_statement_bill_from_sms(
     db: DB, holding: Holding, summary,
 ) -> None:
     """Upsert a CC statement bill from a parsed statement SMS and reconcile payments."""
-    # Only Axis's SMS carries statement-summary data today (see
-    # parsers/sms_parser.py::parse_statement_sms) — hardcoding the
-    # biller name here matches that.
-    biller = f"Axis Bank ••{summary.last4}"
+    inst = (holding.institution or "").strip()
+    inst_lower = inst.lower()
+    if "axis" in inst_lower:
+        bank_label = "Axis Bank"
+    elif "icici" in inst_lower:
+        bank_label = "ICICI Bank"
+    elif "federal" in inst_lower:
+        bank_label = "Federal Bank"
+    else:
+        bank_label = inst or "Credit Card"
+    last4 = summary.last4 or (holding.metadata_ or {}).get("last4")
+    biller = f"{bank_label} ••{last4}" if last4 else bank_label
     await upsert_bill(
         db,
         person_id=holding.person_id,
@@ -219,6 +242,87 @@ async def _upsert_cc_statement_bill_from_sms(
         await reconcile_bills(db, holding.person_id)
     except Exception:
         logger.exception("ingest/sms: bill reconciliation failed for %s (non-fatal)", biller)
+
+
+async def _replay_sms_payload(
+    db: DB,
+    person_id: UUID,
+    sender: str,
+    raw: str,
+    received_at: datetime,
+    *,
+    last4_filter: str | None = None,
+) -> str | None:
+    """
+    Re-parse and apply a stored SMS body (txn, statement summary, or balance snapshot).
+    Returns resulting status string, or None if skipped by last4_filter.
+    """
+    parsed = parse_sms(raw, sender, received_at)
+    if parsed is not None:
+        if last4_filter and parsed.account_last4 != last4_filter:
+            return None
+        account_id = await resolve_account(
+            db, parsed.account_last4, parsed.account_kind,
+            person_id=person_id,
+            institution=parsed.bank if not parsed.account_last4 else None,
+        )
+        if account_id is None:
+            return "unresolved_account"
+        holding = await db.get(Holding, account_id)
+        if not holding:
+            return "unresolved_account"
+        signed = -parsed.amount if parsed.direction == "debit" else parsed.amount
+        candidate = Candidate(
+            account_id=account_id,
+            person_id=holding.person_id,
+            txn_date=parsed.txn_date,
+            amount=signed,
+            description_raw=parsed.description_raw,
+            source="sms",
+            txn_type=parsed.txn_type,
+            txn_ref=parsed.txn_ref,
+            merchant_clean=parsed.merchant,
+            txn_time=received_at.time(),
+        )
+        txn_id, status = await match_or_insert(db, candidate)
+        await db.commit()
+        if status == "inserted" and txn_id:
+            try:
+                await apply_rules_to_txn(db, txn_id, holding.person_id)
+            except Exception:
+                pass
+            try:
+                await reconcile_bills(db, holding.person_id)
+            except Exception:
+                pass
+        return status
+
+    summary = parse_statement_sms(raw, sender, received_at)
+    if summary is not None:
+        holding = await _resolve_statement_sms_holding(db, person_id, summary)
+        eff_last4 = summary.last4 or ((holding.metadata_ or {}).get("last4") if holding else None)
+        if last4_filter and eff_last4 != last4_filter:
+            return None
+        if holding is None:
+            return "unresolved_account"
+        await _upsert_cc_statement_bill_from_sms(db, holding, summary)
+        return "bill_created"
+
+    bal = parse_balance_sms(raw, sender, received_at)
+    if bal is not None:
+        if last4_filter and bal.account_last4 != last4_filter:
+            return None
+        account_id = await resolve_account(
+            db, bal.account_last4, bal.account_kind,
+            person_id=person_id, institution=bal.bank,
+        )
+        if account_id is None:
+            return "unresolved_account"
+        await upsert_holding_valuation(db, account_id, bal.as_of_date, bal.balance)
+        await db.commit()
+        return "reconciled"
+
+    return "skipped"
 
 
 @router.post("/sms", response_model=SMSIngestResponse)
@@ -242,18 +346,19 @@ async def ingest_sms(
         # they never come back from parse_sms/ParsedSMS).
         summary = parse_statement_sms(body.body, body.sender, received_at)
         if summary is not None:
-            account_id = await resolve_account(db, summary.last4, "cc", person_id=token_person_id)
-            holding = await db.get(Holding, account_id) if account_id else None
+            holding = await _resolve_statement_sms_holding(db, token_person_id, summary)
+            bank_key = "federal" if summary.last4 is None else ("icici" if "icici" in body.sender.lower() else "axis")
             if holding is not None:
                 await _upsert_cc_statement_bill_from_sms(db, holding, summary)
+                holding_last4 = summary.last4 or (holding.metadata_ or {}).get("last4")
                 await record_event(
                     db,
                     channel="sms",
                     status="bill_created",
                     person_id=holding.person_id,
                     sender=body.sender,
-                    bank="axis",
-                    last4=summary.last4,
+                    bank=bank_key,
+                    last4=holding_last4,
                     amount=summary.total_due,
                     received_at=received_at,
                 )
@@ -265,12 +370,47 @@ async def ingest_sms(
                 person_id=token_person_id,
                 sender=body.sender,
                 raw_body=body.body,
-                bank="axis",
+                bank=bank_key,
                 last4=summary.last4,
                 amount=summary.total_due,
                 received_at=received_at,
             )
             return SMSIngestResponse(status="unresolved_account")
+
+        bal = parse_balance_sms(body.body, body.sender, received_at)
+        if bal is not None:
+            account_id = await resolve_account(
+                db, bal.account_last4, bal.account_kind,
+                person_id=token_person_id, institution=bal.bank,
+            )
+            if account_id is None:
+                await record_event(
+                    db,
+                    channel="sms",
+                    status="unresolved_account",
+                    person_id=token_person_id,
+                    sender=body.sender,
+                    raw_body=body.body,
+                    bank=bal.bank,
+                    last4=bal.account_last4,
+                    amount=bal.balance,
+                    received_at=received_at,
+                )
+                return SMSIngestResponse(status="unresolved_account")
+            await upsert_holding_valuation(db, account_id, bal.as_of_date, bal.balance)
+            await db.commit()
+            await record_event(
+                db,
+                channel="sms",
+                status="reconciled",
+                person_id=token_person_id,
+                sender=body.sender,
+                bank=bal.bank,
+                last4=bal.account_last4,
+                amount=bal.balance,
+                received_at=received_at,
+            )
+            return SMSIngestResponse(status="reconciled")
 
         logger.debug("ingest/sms: skipped non-transaction from %s", body.sender)
         await record_event(
@@ -691,6 +831,8 @@ class ReconcileResponse(BaseModel):
     errors: int
     remaining: int = 0
     sms_recovered: int = 0
+    sms_still_skipped: int = 0
+    sms_errors: int = 0
 
 
 async def _reconcile_sms(
@@ -699,7 +841,7 @@ async def _reconcile_sms(
     *,
     last4: str | None = None,
     days: int | None = None,
-) -> int:
+) -> tuple[int, int, int]:
     """Replay skipped/unresolved/error SMS rows for this person."""
     date_filter = "AND received_at >= now() - make_interval(days => :days)" if days else ""
     params: dict = {"pid": str(person_id)}
@@ -721,73 +863,33 @@ async def _reconcile_sms(
         params,
     )).mappings().all()
 
-    recovered = 0
+    recovered = still_skipped = errors = 0
     for row in rows:
         raw = row["raw_body"]
         sender = row["sender"] or ""
         received_at = row["received_at"] or datetime.utcnow()
-        parsed = parse_sms(raw, sender, received_at)
-        if parsed is None:
-            summary = parse_statement_sms(raw, sender, received_at)
-            if summary is None or (last4 and summary.last4 != last4):
-                continue
-            account_id = await resolve_account(db, summary.last4, "cc", person_id=person_id)
-            holding = await db.get(Holding, account_id) if account_id else None
-            if holding is None:
-                continue
-            await _upsert_cc_statement_bill_from_sms(db, holding, summary)
+        try:
+            status = await _replay_sms_payload(
+                db, person_id, sender, raw, received_at, last4_filter=last4,
+            )
+        except Exception:
+            logger.exception("ingest/reconcile: SMS replay failed for event %s", row["id"])
+            errors += 1
+            continue
+        if status is None:
+            continue
+        if status in ("inserted", "merged", "duplicate", "bill_created", "reconciled"):
             await db.execute(
-                text("UPDATE ingest_events SET status = 'bill_created' WHERE id = :eid"),
-                {"eid": str(row["id"])},
+                text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
+                {"status": status, "eid": str(row["id"])},
             )
             await db.commit()
             recovered += 1
-            continue
-        if last4 and parsed.account_last4 != last4:
-            continue
-        account_id = await resolve_account(
-            db, parsed.account_last4, parsed.account_kind,
-            person_id=person_id,
-            institution=parsed.bank if not parsed.account_last4 else None,
-        )
-        if account_id is None:
-            continue
-        holding = await db.get(Holding, account_id)
-        if not holding:
-            continue
-
-        signed = -parsed.amount if parsed.direction == "debit" else parsed.amount
-        candidate = Candidate(
-            account_id=account_id,
-            person_id=holding.person_id,
-            txn_date=parsed.txn_date,
-            amount=signed,
-            description_raw=parsed.description_raw,
-            source="sms",
-            txn_type=parsed.txn_type,
-            txn_ref=parsed.txn_ref,
-            merchant_clean=parsed.merchant,
-            txn_time=received_at.time(),
-        )
-        txn_id, status = await match_or_insert(db, candidate)
-        await db.commit()
-        if status == "inserted" and txn_id:
-            try:
-                await apply_rules_to_txn(db, txn_id, holding.person_id)
-            except Exception:
-                pass
-            try:
-                await reconcile_bills(db, holding.person_id)
-            except Exception:
-                pass
-        await db.execute(
-            text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
-            {"status": status, "eid": str(row["id"])},
-        )
-        await db.commit()
-        if status in ("inserted", "merged", "duplicate"):
-            recovered += 1
-    return recovered
+        elif status == "unresolved_account":
+            errors += 1
+        else:
+            still_skipped += 1
+    return recovered, still_skipped, errors
 
 
 @router.post("/reconcile", response_model=ReconcileResponse)
@@ -800,9 +902,11 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
     # surface as a bare 500 with no clue. Map it to a 502 that says retrying is
     # safe, and log the traceback for the server logs.
     try:
-        sms_recovered = 0
+        sms_recovered = sms_still_skipped = sms_errors = 0
         if body.include_sms and body.offset == 0:
-            sms_recovered = await _reconcile_sms(db, person_id, last4=body.last4, days=body.days)
+            sms_recovered, sms_still_skipped, sms_errors = await _reconcile_sms(
+                db, person_id, last4=body.last4, days=body.days,
+            )
 
         conns = [c for c in await connections_repo.list_for_person(db, person_id)
                  if c.provider == "google" and c.status == "active"]
@@ -810,10 +914,12 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             if body.include_sms:
                 return ReconcileResponse(
                     recovered=sms_recovered,
-                    still_skipped=0,
-                    errors=0,
+                    still_skipped=sms_still_skipped,
+                    errors=sms_errors,
                     remaining=0,
                     sms_recovered=sms_recovered,
+                    sms_still_skipped=sms_still_skipped,
+                    sms_errors=sms_errors,
                 )
             raise HTTPException(status_code=424, detail="No active Gmail connection — connect Gmail first")
 
@@ -835,13 +941,21 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             offset=max(0, body.offset),
             days=body.days,
         )
-        email_recovered = counts.get("inserted", 0) + counts.get("merged", 0) + counts.get("duplicate", 0)
+        email_recovered = (
+            counts.get("inserted", 0)
+            + counts.get("merged", 0)
+            + counts.get("duplicate", 0)
+            + counts.get("bill_created", 0)
+            + counts.get("reconciled", 0)
+        )
         return ReconcileResponse(
             recovered=email_recovered + sms_recovered,
-            still_skipped=counts.get("skipped", 0),
-            errors=counts.get("error", 0) + counts.get("unresolved_account", 0),
+            still_skipped=counts.get("skipped", 0) + sms_still_skipped,
+            errors=counts.get("error", 0) + counts.get("unresolved_account", 0) + sms_errors,
             remaining=remaining,
             sms_recovered=sms_recovered,
+            sms_still_skipped=sms_still_skipped,
+            sms_errors=sms_errors,
         )
     except HTTPException:
         raise
@@ -855,3 +969,48 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             status_code=502,
             detail="Reconcile failed partway through — check the API logs for the traceback. Retrying is safe.",
         )
+
+
+@router.post("/events/{event_id}/retry")
+async def retry_ingest_event(event_id: UUID, person_id: PersonID, db: DB) -> dict:
+    """Retry a single failed/skipped SMS or email ingest event."""
+    row = (await db.execute(
+        text("""
+            SELECT id, channel, sender, raw_body, external_id, received_at
+            FROM ingest_events
+            WHERE id = :eid AND (person_id = :pid OR person_id IS NULL)
+        """),
+        {"eid": str(event_id), "pid": str(person_id)},
+    )).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Ingest event not found")
+
+    if row["channel"] == "sms":
+        if not row["raw_body"]:
+            raise HTTPException(status_code=400, detail="SMS event has no raw body to retry")
+        status = await _replay_sms_payload(
+            db, person_id, row["sender"] or "", row["raw_body"],
+            row["received_at"] or datetime.utcnow(),
+        )
+        await db.execute(
+            text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
+            {"status": status, "eid": str(event_id)},
+        )
+        await db.commit()
+        return {"status": status}
+
+    if row["channel"] == "email":
+        if not row["external_id"]:
+            raise HTTPException(status_code=400, detail="Email event has no Gmail message id")
+        conns = [c for c in await connections_repo.list_for_person(db, person_id)
+                 if c.provider == "google" and c.status == "active"]
+        if not conns:
+            raise HTTPException(status_code=424, detail="No active Gmail connection")
+        gmail_client = build_client_for_connection(conns[0])
+        status = await reconcile_message(
+            db, gmail_client, row["external_id"], person_id,
+            row["received_at"] or datetime.utcnow(),
+        )
+        return {"status": status}
+
+    raise HTTPException(status_code=400, detail=f"Unsupported channel '{row['channel']}'")

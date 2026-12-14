@@ -3,6 +3,7 @@ package ai.arunsharma.finance.shared.ui.screens
 import ai.arunsharma.finance.shared.common.UiState
 import ai.arunsharma.finance.shared.platform.scanSmsInbox
 import ai.arunsharma.finance.shared.platform.smsPermissionGranted
+import ai.arunsharma.finance.shared.platform.syncRecentSms
 import ai.arunsharma.finance.shared.ui.components.FinCard
 import ai.arunsharma.finance.shared.ui.screens.viewmodels.SettingsData
 import ai.arunsharma.finance.shared.ui.screens.viewmodels.SettingsViewModel
@@ -147,6 +148,29 @@ private fun SmsTokenCard(token: String) {
                 style = MaterialTheme.typography.bodySmall,
                 color = if (permGranted) NocturneColors.Positive else NocturneColors.Amber,
             )
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        var syncStatus by remember { mutableStateOf<String?>(null) }
+        var syncing by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        Button(
+            onClick = {
+                syncing = true
+                syncStatus = "Scanning last 7 days of SMS…"
+                scope.launch {
+                    val res = syncRecentSms(days = 7)
+                    syncing = false
+                    syncStatus = res.error ?: "Checked ${res.matched} SMS: ${res.forwarded} synced" +
+                        if (res.failed > 0) ", ${res.failed} failed" else ""
+                }
+            },
+            enabled = permGranted && !syncing,
+        ) {
+            Text(if (syncing) "Syncing SMS…" else "Retry last 7 days SMS")
+        }
+        syncStatus?.let {
+            Spacer(Modifier.height(Spacing.xs))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = NocturneColors.TextMuted)
         }
     }
 }

@@ -6,6 +6,7 @@ from parsers.axis_relationship_statement_pdf import AxisRelationshipStatementPDF
 from parsers.axis_savings import AxisSavingsParser
 from parsers.axis_savings_csv import AxisSavingsCSVParser
 from parsers.base import BaseParser
+from parsers.federal_onecard_pdf import FederalOneCardPDFParser
 from parsers.hdfc_cc_csv import HdfcCCCSVParser
 from parsers.hdfc_cc_pdf import HdfcCCPDFParser
 from parsers.hdfc_combined_statement_pdf import HdfcCombinedStatementPDFParser
@@ -25,6 +26,7 @@ PARSERS: list[type[BaseParser]] = [
     HdfcCCPDFParser,
     SbiCardPDFParser,
     YesBankCardPDFParser,
+    FederalOneCardPDFParser,
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,

@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
+from parsers.base import StatementSummary
+
 logger = logging.getLogger(__name__)
 
 
@@ -454,4 +456,33 @@ def parse_onecard_bill_email(html: str, subject: str) -> BillNotice | None:
     return BillNotice(
         event="reminder", category=category, biller_name=bm.group(1).strip(),
         account_ref=account_ref, amount=amount, due_date=due_date, paid_at=None,
+    )
+
+
+_ONECARD_STMT_TOTAL_RE = re.compile(r"Total\s+amount\s+due\s*₹?\s*([\d,]+\.\d{2})", re.IGNORECASE)
+_ONECARD_STMT_MIN_RE = re.compile(r"Minimum\s+amount\s+due\s*₹?\s*([\d,]+\.\d{2})", re.IGNORECASE)
+_ONECARD_STMT_DUE_RE = re.compile(r"Payment\s+due\s+date\s*(\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})", re.IGNORECASE)
+
+
+def parse_onecard_statement_email(html: str, subject: str) -> StatementSummary | None:
+    """Parse Federal Bank OneCard monthly statement HTML email (no PDF attached)."""
+    if "one credit card statement" not in (subject or "").lower():
+        return None
+    text = _plain_text(html)
+    tm = _ONECARD_STMT_TOTAL_RE.search(text)
+    dm = _ONECARD_STMT_DUE_RE.search(text)
+    if not tm or not dm:
+        return None
+    total = _parse_amount(tm.group(1))
+    due_date = _parse_date(dm.group(1).replace(",", ""))
+    if total is None or due_date is None:
+        return None
+    mm = _ONECARD_STMT_MIN_RE.search(text)
+    min_due = _parse_amount(mm.group(1)) if mm else None
+    return StatementSummary(
+        total_due=total,
+        min_due=min_due,
+        due_date=due_date,
+        statement_period="",
+        last4=None,
     )

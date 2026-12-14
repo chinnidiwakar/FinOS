@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Copy, Check } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ChevronDown, ChevronRight, Copy, Check, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import type { IngestEvent } from "@/lib/api";
+import { api, type IngestEvent } from "@/lib/api";
 
 const STATUS_BADGE: Record<string, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   inserted:           { label: "Inserted",     variant: "default" },
@@ -49,10 +50,30 @@ function CopyButton({ text }: { text: string }) {
 }
 
 export function ActivityRow({ event }: { event: IngestEvent }) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
-  const badge   = STATUS_BADGE[event.status] ?? { label: event.status, variant: "outline" as const };
+  const [retrying, setRetrying] = useState(false);
+  const [retryStatus, setRetryStatus] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const effectiveStatus = retryStatus ?? event.status;
+  const badge   = STATUS_BADGE[effectiveStatus] ?? { label: effectiveStatus, variant: "outline" as const };
   const hasBody = !!event.raw_body;
-  const isFailure = ["skipped", "unresolved_account", "error"].includes(event.status);
+  const isFailure = ["skipped", "unresolved_account", "error"].includes(effectiveStatus);
+
+  async function handleRetry(e: React.MouseEvent) {
+    e.stopPropagation();
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const res = await api.ingest.retryEvent(event.id);
+      setRetryStatus(res.status);
+      router.refresh();
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : "Retry failed");
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   const detail = event.channel === "email"
     ? event.subject ?? event.sender ?? "—"
@@ -85,12 +106,24 @@ export function ActivityRow({ event }: { event: IngestEvent }) {
         <td className="py-2">
           <div className="flex items-center gap-1">
             <Badge variant={badge.variant} className="text-xs whitespace-nowrap">{badge.label}</Badge>
+            {isFailure && (
+              <button
+                onClick={handleRetry}
+                disabled={retrying}
+                title="Retry this event"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium border border-input hover:bg-accent disabled:opacity-50"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${retrying ? "animate-spin" : ""}`} />
+                Retry
+              </button>
+            )}
             {hasBody && (
               isFailure
                 ? <span className="text-[10px] text-muted-foreground">{open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}</span>
                 : null
             )}
           </div>
+          {retryError && <span className="block text-[10px] text-destructive mt-0.5">{retryError}</span>}
         </td>
       </tr>
       {open && event.raw_body && (

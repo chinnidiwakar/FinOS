@@ -29,7 +29,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 
-from parsers.base import StatementSummary
+from parsers.base import BalanceSnapshot, StatementSummary
 from parsers.reference import extract_reference_value
 
 # Import lazily to avoid circular imports when used outside the API
@@ -515,6 +515,23 @@ def _parse_axis(raw: str, received_at: datetime) -> ParsedSMS | None:
             available_balance=_extract_savings_balance(t),
         )
 
+    # 10. CC cashback credit —
+    #     "Congratulations! INR 10 cashback has been credited to your Airtel Axis Bank Credit Card no. XX0763 for NOV'26 spends."
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+cashback\s+has\s+been\s+credited\s+to\s+your\s+.*?Credit\s+Card\s+no\.\s*XX(\d{4})\b",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        return ParsedSMS(
+            amount=a, txn_type=TxnType.refund, direction="credit",
+            txn_date=received_at.date(),
+            account_last4=m[2], account_kind="cc", bank="axis",
+            merchant="Axis Cashback", txn_ref=None, description_raw=raw,
+        )
+
     return None
 
 
@@ -526,15 +543,96 @@ def _parse_axis(raw: str, received_at: datetime) -> ParsedSMS | None:
 def parse_statement_sms(raw: str, sender: str, received_at: datetime) -> StatementSummary | None:
     """
     Parse a CC statement-generated SMS into a StatementSummary for bill creation.
-    Only Axis's variant carries enough data (total/min due, due date) to act on —
-    HDFC's "Statement Generated" SMS is link-only with no amount anywhere in it,
-    so it's left unparsed here; the real bill data for HDFC already arrives via
-    the CC PDF email (hdfc_cc_pdf.py / hdfc_cc_csv.py statement_summary()).
+    Supports Axis Bank CC, ICICI Bank CC, and Federal Bank OneCard.
     """
     s = sender.lower()
     if "axisbk" in s:
         return _parse_axis_statement_sms(raw, received_at)
+    if "icici" in s:
+        return _parse_icici_statement_sms(raw, received_at)
+    if "federal bank" in raw.lower() and "one credit card" in raw.lower():
+        return _parse_federal_onecard_statement_sms(raw)
     return None
+
+
+def _parse_icici_statement_sms(raw: str, received_at: datetime) -> StatementSummary | None:
+    t = _normalize(raw)
+    # "ICICI Bank Credit Card XX0001 Statement is sent to ch...
+    #  Total of Rs 1,176.09 or minimum of Rs 100.00 is due by 23-DEC-26."
+    m = re.search(
+        r"ICICI\s+Bank\s+Credit\s+Card\s+XX(\d{4})\s+Statement\s+is\s+sent\b.*?"
+        r"Total\s+of\s+Rs\.?\s*([\d,]+(?:\.\d+)?)\s+"
+        r"or\s+minimum\s+of\s+Rs\.?\s*([\d,]+(?:\.\d+)?)\s+"
+        r"is\s+due\s+by\s+(\d{2}-[A-Z]{3}-\d{2})",
+        t, re.I,
+    )
+    if not m:
+        return None
+    total = _amt(m[2])
+    if total is None:
+        return None
+    return StatementSummary(
+        total_due=total,
+        min_due=_amt(m[3]),
+        due_date=_date(m[4], received_at),
+        statement_period="",
+        last4=m[1],
+    )
+
+
+def _parse_federal_onecard_statement_sms(raw: str) -> StatementSummary | None:
+    t = _normalize(raw)
+    # "Your Federal Bank One Credit Card bill of Rs. 3,648.81 is ready.
+    #  Pay by 31 Dec, 2026 via the OneCard app: ..."
+    m = re.search(
+        r"Federal\s+Bank\s+One\s+Credit\s+Card\s+bill\s+of\s+Rs\.?\s*([\d,]+(?:\.\d+)?)\s+"
+        r"is\s+ready\.\s*Pay\s+by\s+(\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})",
+        t, re.I,
+    )
+    if not m:
+        return None
+    total = _amt(m[1])
+    if total is None:
+        return None
+    try:
+        due_date = datetime.strptime(m[2].replace(",", "").strip(), "%d %b %Y").date()
+    except ValueError:
+        return None
+    return StatementSummary(
+        total_due=total,
+        min_due=None,
+        due_date=due_date,
+        statement_period="",
+        last4=None,
+    )
+
+
+def parse_balance_sms(raw: str, sender: str, received_at: datetime) -> BalanceSnapshot | None:
+    """
+    Parse a balance-only snapshot SMS (no transaction) into BalanceSnapshot.
+    Example (HDFC):
+      "Available Bal in HDFC Bank A/c XX6816 as on yesterday:10-DEC-26 is INR 16,119.56."
+    """
+    if "hdfc" not in sender.lower():
+        return None
+    t = _normalize(raw)
+    m = re.search(
+        r"Available\s+Bal\s+in\s+HDFC\s+Bank\s+A/c\s+XX(\d{4})\s+as\s+on\s+"
+        r"(?:yesterday\s*:\s*)?(\d{2}-[A-Z]{3}-\d{2})\s+is\s+INR\s+([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if not m:
+        return None
+    bal = _amt(m[3])
+    if bal is None:
+        return None
+    return BalanceSnapshot(
+        bank="hdfc",
+        account_last4=m[1],
+        as_of_date=_date(m[2], received_at),
+        balance=bal,
+        account_kind="savings",
+    )
 
 
 def _parse_axis_statement_sms(raw: str, received_at: datetime) -> StatementSummary | None:
@@ -586,6 +684,23 @@ def _parse_kotak(raw: str, received_at: datetime) -> ParsedSMS | None:
             account_last4=m[2], account_kind="savings", bank="kotak",
             merchant=m[3].strip(), txn_ref=m[5], description_raw=raw,
             available_balance=_extract_savings_balance(t),
+        )
+
+    # 10. CC cashback credit —
+    #     "Congratulations! INR 10 cashback has been credited to your Airtel Axis Bank Credit Card no. XX0763 for NOV'26 spends."
+    m = re.search(
+        r"INR\s+([\d,]+(?:\.\d+)?)\s+cashback\s+has\s+been\s+credited\s+to\s+your\s+.*?Credit\s+Card\s+no\.\s*XX(\d{4})\b",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if not a:
+            return None
+        return ParsedSMS(
+            amount=a, txn_type=TxnType.refund, direction="credit",
+            txn_date=received_at.date(),
+            account_last4=m[2], account_kind="cc", bank="axis",
+            merchant="Axis Cashback", txn_ref=None, description_raw=raw,
         )
 
     return None
