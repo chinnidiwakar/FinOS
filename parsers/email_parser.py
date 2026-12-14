@@ -143,7 +143,7 @@ def extract_email_body(raw_bytes: bytes) -> str:
                     html = payload.decode(charset, errors="replace")
         if plain:
             cleaned = _clean_plain(plain)
-            if cleaned:
+            if cleaned and cleaned.lower() != "null":
                 return cleaned
         if html:
             return _strip_html(html)
@@ -238,6 +238,8 @@ def _bank_from_sender(sender: str) -> str | None:
         return "yes"
     if "amazonpay" in s:
         return "amazon"
+    if "getonecard" in s or "federalbank" in s:
+        return "federal"
     return None
 
 
@@ -848,6 +850,7 @@ _TXN_SUBJECT_PATS = [
     re.compile(r"\baccount\s+update\s+for\s+your\b", re.I),
     re.compile(r"\bInternal\s+Fund\s+Transfer\b.*?\binitiated\b", re.I),
     re.compile(r"\bYour\s+payment\s+of\b.*?\bwas\s+successful\b", re.I),
+    re.compile(r"\bPayment\s+update\s+on\s+your\s+Federal\s+Bank\s+One\s+credit\s+card\b", re.I),
 ]
 
 def _is_txn_email(subject: str, body: str) -> bool:
@@ -891,7 +894,47 @@ def _parse_from_parts(body: str, sender: str, subject: str, received_at: datetim
         return _parse_yes(body, subject, received_at)
     if bank == "amazon":
         return _parse_amazonpay(body, subject, received_at)
+    if bank == "federal":
+        return _parse_federal_onecard(body, subject, received_at)
     return None
+
+
+def _parse_federal_onecard(body: str, subject: str, received_at: datetime) -> ParsedEmail | None:
+    """
+    Federal Bank OneCard transaction email:
+      Subject: "Payment update on your Federal Bank One credit card"
+      Body:    "Your Federal Bank One Credit Card ending in 3290 was used to make a payment.
+                Amount: INR 267.00 Merchant: PAYU PAYMENTS PVT LTD Date: 14/12/2026 Time: 16:35:17"
+    """
+    m = re.search(
+        r"Card\s+ending\s+in\s+(\d{4})\s+was\s+used\s+to\s+make\s+a\s+payment\.\s*"
+        r"Amount:\s*INR\s+([\d,]+(?:\.\d+)?)\s*"
+        r"Merchant:\s*(.+?)\s*"
+        r"Date:\s*(\d{2}/\d{2}/\d{4})",
+        body, re.I,
+    )
+    if not m:
+        return None
+    amt = _parse_amount(m.group(2))
+    if not amt:
+        return None
+    try:
+        txn_date = datetime.strptime(m.group(4), "%d/%m/%Y").date()
+    except ValueError:
+        txn_date = received_at.date()
+    merchant = m.group(3).strip()
+    return ParsedEmail(
+        amount=amt,
+        txn_type=TxnType.standard,
+        direction="debit",
+        txn_date=txn_date,
+        account_last4=m.group(1),
+        account_kind="cc",
+        bank="federal",
+        merchant=merchant,
+        txn_ref=None,
+        description_raw=body or subject,
+    )
 
 
 def _parse_amazonpay(body: str, subject: str, received_at: datetime) -> ParsedEmail | None:

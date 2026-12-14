@@ -3,7 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from parsers.bill_email_parser import extract_html_body, parse_onecard_statement_email
-from parsers.email_parser import parse_balance_email, parse_email
+from parsers.email_parser import parse_balance_email, parse_email, parse_email_raw
 from parsers.federal_onecard_pdf import FederalOneCardPDFParser
 from parsers.sms_parser import parse_balance_sms, parse_sms, parse_statement_sms
 
@@ -124,3 +124,49 @@ def test_amazonpay_wallet_email():
     assert parsed.direction == "debit"
     assert parsed.amount == Decimal("423.0")
     assert parsed.merchant == "SWIGGY"
+
+
+def test_federal_onecard_txn_emails():
+    files = sorted(Path("sensdata/One").glob("Payment update*.eml"))
+    assert len(files) == 3
+    amounts = set()
+    for eml_path in files:
+        parsed = parse_email_raw(
+            eml_path.read_bytes(),
+            "Federal Bank One Credit Card <no-reply@getonecard.app>",
+            "Payment update on your Federal Bank One credit card",
+            datetime(2026, 12, 14, 16, 40),
+        )
+        assert parsed is not None
+        assert parsed.bank == "federal"
+        assert parsed.account_kind == "cc"
+        assert parsed.account_last4 == "3290"
+        assert parsed.direction == "debit"
+        assert parsed.txn_date == date(2026, 12, 14)
+        amounts.add(parsed.amount)
+    assert amounts == {Decimal("78.00"), Decimal("240.00"), Decimal("267.00")}
+
+
+def test_federal_onecard_and_yes_txn_sms():
+    one_sms = (
+        "Your bill of Rs. 267.00 at Payu Payments Pvt Ltd has been cleared with your "
+        "Federal Bank  One Credit Card xxXX3290. To dispute, click: https://1crd.in/OneCrd/HQL"
+    )
+    p1 = parse_sms(one_sms, "JD-ONECRD-S", datetime(2026, 12, 14, 16, 35))
+    assert p1 is not None
+    assert p1.bank == "federal"
+    assert p1.account_kind == "cc"
+    assert p1.account_last4 == "3290"
+    assert p1.amount == Decimal("267.00")
+    assert p1.merchant == "Payu Payments Pvt Ltd"
+
+    yes_sms = (
+        "INR 1,296.82 spent on YES BANK Card X5236 @UPI_AIRTEL 14-12-2026 04:36:29 pm. "
+        "Avl Lmt INR 456,346.18. SMS BLKCC 5236 to 9840909000 if not you"
+    )
+    p2 = parse_sms(yes_sms, "JD-YESBNK-S", datetime(2026, 12, 14, 16, 36))
+    assert p2 is not None
+    assert p2.bank == "yes"
+    assert p2.account_last4 == "5236"
+    assert p2.amount == Decimal("1296.82")
+    assert p2.merchant == "UPI_AIRTEL"

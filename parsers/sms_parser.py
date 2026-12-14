@@ -84,11 +84,15 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_airtel_wallet(raw, received_at)
     elif "yesbnk" in s or "yesbk" in s or "yesbank" in s:
         result = _parse_yes(raw, received_at)
+    elif "onecrd" in s or "fedbnk" in s:
+        result = _parse_federal_onecard(raw, received_at)
     else:
         result = None
 
     if result is None and "yes bank" in raw.lower():
         result = _parse_yes(raw, received_at)
+    if result is None and "federal bank" in raw.lower() and "one credit card" in raw.lower():
+        result = _parse_federal_onecard(raw, received_at)
 
     return result or _axios_fallback(raw, sender, received_at)
 
@@ -917,6 +921,36 @@ def _parse_yes(raw: str, received_at: datetime) -> ParsedSMS | None:
             )
 
     return None
+
+
+def _parse_federal_onecard(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+    # "Your bill of Rs. 78.00 at Fpl Technologies Pr has been cleared with your
+    #  Federal Bank  One Credit Card xxXX3290. To dispute, click: https://1crd.in/OneCrd/HQL"
+    m = re.search(
+        r"Your\s+bill\s+of\s+Rs\.?\s*([\d,]+(?:\.\d+)?)\s+at\s+(.+?)\s+"
+        r"has\s+been\s+cleared\s+with\s+your\s+Federal\s+Bank\s+One\s+Credit\s+Card\s+"
+        r"(?:xx)+(\d{4})\b",
+        t, re.I,
+    )
+    if not m:
+        return None
+    a = _amt(m[1])
+    if not a:
+        return None
+    merchant = m[2].strip()
+    return ParsedSMS(
+        amount=a,
+        txn_type=_classify(merchant, raw),
+        direction="debit",
+        txn_date=received_at.date(),
+        account_last4=m[3],
+        account_kind="cc",
+        bank="federal",
+        merchant=merchant,
+        txn_ref=None,
+        description_raw=raw,
+    )
 
 
 # ── Axios rules fallback ──────────────────────────────────────────────────────

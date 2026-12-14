@@ -63,7 +63,7 @@ _POLL_QUERY = (
     " OR credit_cards@icici.bank.in OR cards@icici.bank.in"
     " OR services@custcomm.icicibank.com OR services@customer.icici.bank.in"
     " OR services@customercomm.icicibank.com OR services@custcomm.icici.bank.in"
-    " OR scapiacards@federalbank.co.in OR statement@getonecard.app"
+    " OR scapiacards@federalbank.co.in OR statement@getonecard.app OR no-reply@getonecard.app"
     " OR donotreply@camsonline.com"
     " OR no-reply@amazonpay.in OR ebill@airtel.com OR update@airtel.com)"
     " -label:finos/ok -label:finos/processed"
@@ -451,6 +451,7 @@ _BANK_SENDER_MAP = {
     "kotak.bank.in": "kotak",
     "kotak.com": "kotak",
     "federalbank.co.in": "federal",  # Scapia Federal Credit Card (co-branded, issued by Federal Bank)
+    "getonecard.app": "federal",     # Federal Bank OneCard
     "idbi.bank.in": "idbi",
     "idbi.co.in": "idbi",
     "idbibank.com": "idbi",

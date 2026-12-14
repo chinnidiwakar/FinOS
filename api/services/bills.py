@@ -325,6 +325,7 @@ def _find_payment_for(
             continue
         norm = normalize_merchant(t.description_raw)
         key = norm[1].lower() if norm else (t.merchant_clean or "").lower()
+        key = key.removeprefix("upi_").removeprefix("upi-")
         if key and (key in biller_key or biller_key in key):
             return t
     return None
