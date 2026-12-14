@@ -1103,7 +1103,11 @@ async def reconcile_unresolved(
 
     if last4:
         params["last4"] = last4
-        params["suffix_pat"] = f"%XX{last4[-2:]}%"
+        if len(last4) >= 2:
+            params["suffix_pat"] = f"%XX{last4[-2:]}%"
+            last4_match = "(ie.last4 = :last4 OR (ie.last4 IS NULL AND ie.subject ILIKE :suffix_pat))"
+        else:
+            last4_match = "ie.last4 = :last4"
         total = (await db.execute(
             text(f"""
                 SELECT count(DISTINCT em.gmail_msg_id)
@@ -1112,7 +1116,7 @@ async def reconcile_unresolved(
                   ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
                 WHERE em.person_id = :pid
                   AND em.status IN ('skipped', 'unresolved_account', 'error')
-                  AND (ie.last4 = :last4 OR (ie.last4 IS NULL AND ie.subject ILIKE :suffix_pat))
+                  AND {last4_match}
                   AND (ie.person_id = :pid OR ie.person_id IS NULL)
                   {date_filter}
             """),
@@ -1126,7 +1130,7 @@ async def reconcile_unresolved(
                   ON ie.external_id = em.gmail_msg_id AND ie.channel = 'email'
                 WHERE em.person_id = :pid
                   AND em.status IN ('skipped', 'unresolved_account', 'error')
-                  AND (ie.last4 = :last4 OR (ie.last4 IS NULL AND ie.subject ILIKE :suffix_pat))
+                  AND {last4_match}
                   AND (ie.person_id = :pid OR ie.person_id IS NULL)
                   {date_filter}
                 ORDER BY em.received_at DESC

@@ -199,12 +199,14 @@ async def delete_sms_sender_rule(rule_id: UUID, person_id: PersonID, db: DB) -> 
 
 
 async def _resolve_statement_sms_holding(
-    db: DB, person_id: UUID, summary,
+    db: DB, person_id: UUID | None, summary,
 ) -> Holding | None:
     if summary.last4:
         account_id = await resolve_account(db, summary.last4, "cc", person_id=person_id)
-    else:
+    elif person_id is not None:
         account_id = await _resolve_account_by_bank(db, person_id, "federal", None, "credit_card")
+    else:
+        return None
     return await db.get(Holding, account_id) if account_id else None
 
 
@@ -399,11 +401,12 @@ async def ingest_sms(
                 return SMSIngestResponse(status="unresolved_account")
             await upsert_holding_valuation(db, account_id, bal.as_of_date, bal.balance)
             await db.commit()
+            bal_holding = await db.get(Holding, account_id)
             await record_event(
                 db,
                 channel="sms",
                 status="reconciled",
-                person_id=token_person_id,
+                person_id=bal_holding.person_id if bal_holding else token_person_id,
                 sender=body.sender,
                 bank=bal.bank,
                 last4=bal.account_last4,
@@ -855,7 +858,7 @@ async def _reconcile_sms(
             WHERE channel = 'sms'
               AND status IN ('skipped', 'unresolved_account', 'error')
               AND raw_body IS NOT NULL AND raw_body != ''
-              AND (person_id = :pid OR person_id IS NULL)
+              AND person_id = :pid
               {date_filter}
             ORDER BY received_at DESC
             LIMIT 500
@@ -978,7 +981,7 @@ async def retry_ingest_event(event_id: UUID, person_id: PersonID, db: DB) -> dic
         text("""
             SELECT id, channel, sender, raw_body, external_id, received_at
             FROM ingest_events
-            WHERE id = :eid AND (person_id = :pid OR person_id IS NULL)
+            WHERE id = :eid AND person_id = :pid
         """),
         {"eid": str(event_id), "pid": str(person_id)},
     )).mappings().first()
@@ -992,6 +995,8 @@ async def retry_ingest_event(event_id: UUID, person_id: PersonID, db: DB) -> dic
             db, person_id, row["sender"] or "", row["raw_body"],
             row["received_at"] or datetime.utcnow(),
         )
+        if status is None:
+            status = "skipped"
         await db.execute(
             text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
             {"status": status, "eid": str(event_id)},
@@ -1006,7 +1011,11 @@ async def retry_ingest_event(event_id: UUID, person_id: PersonID, db: DB) -> dic
                  if c.provider == "google" and c.status == "active"]
         if not conns:
             raise HTTPException(status_code=424, detail="No active Gmail connection")
-        gmail_client = build_client_for_connection(conns[0])
+        try:
+            gmail_client = build_client_for_connection(conns[0])
+        except Exception:
+            logger.exception("ingest/retry: could not build Gmail client for person %s", person_id)
+            raise HTTPException(status_code=424, detail="Gmail connection needs reconnecting")
         status = await reconcile_message(
             db, gmail_client, row["external_id"], person_id,
             row["received_at"] or datetime.utcnow(),
