@@ -1,5 +1,7 @@
 import csv
+import hashlib
 import io
+import uuid
 from datetime import date
 from uuid import UUID
 
@@ -291,8 +293,9 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         merchant_clean=body.merchant.strip() if body.merchant else None,
         user_category=eff_category,
         notes=body.notes,
+        source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
         source="manual",
-        confidence="confirmed",
+        confidence="manual",
         is_pending=False,
         observation_count=1,
         needs_review=False,
@@ -310,8 +313,9 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
             merchant_clean=body.merchant.strip() if body.merchant else None,
             user_category="Transfer",
             notes=body.notes,
+            source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
             source="manual",
-            confidence="confirmed",
+            confidence="manual",
             is_pending=False,
             observation_count=1,
             needs_review=False,
@@ -319,12 +323,12 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         db.add(counter_txn)
 
     await db.commit()
-    await db.refresh(txn)
 
     await adjust_wallet_balance(db, holding, signed, body.txn_date)
     if counter_holding is not None:
         await adjust_wallet_balance(db, counter_holding, -signed, body.txn_date)
 
+    await db.refresh(txn)
     return txn
 
 
