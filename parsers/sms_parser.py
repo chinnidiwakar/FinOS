@@ -153,6 +153,8 @@ def _classify(merchant: str | None, narration: str) -> TxnType:
         return TxnType.investment
     if any(k in text for k in ["cred club", "credit card payment", "cc payment"]):
         return TxnType.cc_payment
+    if any(k in text for k in ["upi lite", "upilite", "atm wdl", "cash wdl", "atm withdrawal", "cash withdrawal"]):
+        return TxnType.transfer
     return TxnType.standard
 
 

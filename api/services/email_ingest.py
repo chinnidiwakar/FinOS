@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.holdings import Holding
 from api.repos.bills import upsert_bill
-from api.repos.holdings import upsert_holding_valuation
+from api.repos.holdings import adjust_wallet_balance, upsert_holding_valuation
 from api.services.account_resolver import resolve_account
 from api.services.bills import reconcile_bills, settle_bill_by_account
 from api.services.categorization import apply_rules_to_txn
@@ -409,6 +409,10 @@ async def _process_txn_alert(
             await reconcile_bills(db, holding.person_id)
         except Exception:
             logger.exception("email_ingest: bill reconciliation failed for txn %s", txn_id)
+        try:
+            await adjust_wallet_balance(db, holding, signed_amount, parsed.txn_date)
+        except Exception:
+            logger.exception("email_ingest: wallet balance update failed for txn %s", txn_id)
 
     logger.info(
         "email_ingest: %s — %s %s %s last4=%s ref=%s",

@@ -173,6 +173,22 @@ async def upsert_holding_valuation(
     await session.commit()
 
 
+async def adjust_wallet_balance(
+    session: AsyncSession,
+    holding: Holding,
+    delta: Decimal,
+    as_of_date: date,
+) -> None:
+    """Increment/decrement a wallet holding's valuation when a txn is added/removed."""
+    if holding.holding_type != "wallet" or delta == 0:
+        return
+    snaps = await get_latest_valuations(session, [holding.id])
+    snap = snaps.get(holding.id)
+    new_val = (snap.value if snap else Decimal(0)) + delta
+    eff_date = max(snap.as_of_date, as_of_date) if snap else as_of_date
+    await upsert_holding_valuation(session, holding.id, eff_date, new_val, source="parser")
+
+
 @dataclass
 class ValuationSnapshot:
     value: Decimal

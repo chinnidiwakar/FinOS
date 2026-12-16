@@ -34,6 +34,7 @@ except ImportError:
         standard   = "standard"
         transfer   = "transfer"
         cc_payment = "cc_payment"
+        refund     = "refund"
         investment = "investment"
 
 from parsers.base import BalanceSnapshot, StatementSummary
@@ -850,6 +851,7 @@ _TXN_SUBJECT_PATS = [
     re.compile(r"\baccount\s+update\s+for\s+your\b", re.I),
     re.compile(r"\bInternal\s+Fund\s+Transfer\b.*?\binitiated\b", re.I),
     re.compile(r"\bYour\s+payment\s+of\b.*?\bwas\s+successful\b", re.I),
+    re.compile(r"\bYour\s+cashback\s+of\b", re.I),
     re.compile(r"\bPayment\s+update\s+on\s+your\s+Federal\s+Bank\s+One\s+credit\s+card\b", re.I),
 ]
 
@@ -943,6 +945,30 @@ def _parse_amazonpay(body: str, subject: str, received_at: datetime) -> ParsedEm
       Subject: "Your payment of ₹ 423.0 to SWIGGY was successful"
       Body:    "Hi Chinni, Your payment to SWIGGY is Approved. Amount: ₹423.0 Payment date: ..."
     """
+    m_cashback = re.search(
+        r"Your\s+cashback\s+of\s*₹?\s*([\d,]+(?:\.\d+)?)\s+is\s+here",
+        subject, re.I,
+    ) or re.search(
+        r"Here[’']?s\s*₹?\s*([\d,]+(?:\.\d+)?)\s+cashback",
+        body, re.I,
+    )
+    if m_cashback:
+        amt = _parse_amount(m_cashback.group(1))
+        if not amt:
+            return None
+        return ParsedEmail(
+            amount=amt,
+            txn_type=TxnType.refund,
+            direction="credit",
+            txn_date=received_at.date(),
+            account_last4="",
+            account_kind="wallet",
+            bank="amazon",
+            merchant="Amazon Pay Cashback",
+            txn_ref=None,
+            description_raw=body or subject,
+        )
+
     m_subj = re.search(
         r"Your\s+payment\s+of\s*₹?\s*([\d,]+(?:\.\d+)?)\s+to\s+(.+?)\s+was\s+successful",
         subject, re.I,

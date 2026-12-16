@@ -10,8 +10,10 @@ from sqlalchemy import and_, func, select
 from api.core.deps import DB, PersonID
 from api.models.holdings import Holding
 from api.models.transactions import NATURE_CATEGORY_LABELS, Transaction, TxnType, VALID_NATURES, MoneyNature
+from api.repos.holdings import adjust_wallet_balance, get_holding
 from api.schemas.transactions import (
-    CategoryUpdate, NatureUpdate, NoteUpdate, PaginatedTransactions, TransactionRead, resolve_txn_type,
+    CategoryUpdate, NatureUpdate, NoteUpdate, PaginatedTransactions,
+    TransactionCreate, TransactionRead, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
 
@@ -258,5 +260,94 @@ async def update_notes(txn_id: UUID, body: NoteUpdate, db: DB, person_id: Person
     await db.commit()
     await db.refresh(txn)
     return txn
+
+
+@router.post("", response_model=TransactionRead, status_code=201)
+async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: PersonID):
+    """Create a manual transaction (e.g. Cash, UPI Lite, or wallet top-up transfer)."""
+    holding = await get_holding(db, body.account_id, person_id)
+    if holding is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    counter_holding: Holding | None = None
+    if body.counter_account_id is not None:
+        if body.counter_account_id == body.account_id:
+            raise HTTPException(status_code=422, detail="Source and destination accounts must differ")
+        counter_holding = await get_holding(db, body.counter_account_id, person_id)
+        if counter_holding is None:
+            raise HTTPException(status_code=404, detail="Destination account not found")
+
+    signed = -body.amount if body.direction == "debit" else body.amount
+    eff_type = TxnType.transfer if counter_holding is not None else resolve_txn_type(body.category, body.txn_type)
+    eff_category = body.category or ("Transfer" if eff_type == TxnType.transfer else None)
+
+    txn = Transaction(
+        person_id=person_id,
+        account_id=holding.id,
+        txn_date=body.txn_date,
+        amount=signed,
+        txn_type=eff_type,
+        description_raw=body.description.strip(),
+        merchant_clean=body.merchant.strip() if body.merchant else None,
+        user_category=eff_category,
+        notes=body.notes,
+        source="manual",
+        confidence="confirmed",
+        is_pending=False,
+        observation_count=1,
+        needs_review=False,
+    )
+    db.add(txn)
+
+    if counter_holding is not None:
+        counter_txn = Transaction(
+            person_id=person_id,
+            account_id=counter_holding.id,
+            txn_date=body.txn_date,
+            amount=-signed,
+            txn_type=TxnType.transfer,
+            description_raw=f"{body.description.strip()} ({holding.nickname} → {counter_holding.nickname})",
+            merchant_clean=body.merchant.strip() if body.merchant else None,
+            user_category="Transfer",
+            notes=body.notes,
+            source="manual",
+            confidence="confirmed",
+            is_pending=False,
+            observation_count=1,
+            needs_review=False,
+        )
+        db.add(counter_txn)
+
+    await db.commit()
+    await db.refresh(txn)
+
+    await adjust_wallet_balance(db, holding, signed, body.txn_date)
+    if counter_holding is not None:
+        await adjust_wallet_balance(db, counter_holding, -signed, body.txn_date)
+
+    return txn
+
+
+@router.delete("/{txn_id}")
+async def delete_manual_transaction(txn_id: UUID, db: DB, person_id: PersonID):
+    """Delete a manually entered transaction (never deletes bank-synced rows)."""
+    result = await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )
+    txn = result.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if txn.source != "manual":
+        raise HTTPException(status_code=400, detail="Only manually added transactions can be deleted")
+
+    holding = await get_holding(db, txn.account_id, person_id)
+    delta = -txn.amount
+    txn_date = txn.txn_date
+    await db.delete(txn)
+    await db.commit()
+
+    if holding is not None:
+        await adjust_wallet_balance(db, holding, delta, txn_date)
+    return {"deleted": True}
 
 

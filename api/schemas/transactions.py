@@ -1,8 +1,9 @@
 from datetime import date, time
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.models.transactions import TxnType
 
@@ -45,6 +46,19 @@ class CategoryUpdate(BaseModel):
 
 class NoteUpdate(BaseModel):
     notes: str | None
+
+
+class TransactionCreate(BaseModel):
+    account_id: UUID
+    txn_date: date
+    amount: Decimal = Field(gt=0)
+    direction: Literal["debit", "credit"] = "debit"
+    description: str = Field(min_length=1, max_length=500)
+    merchant: str | None = None
+    category: str | None = None
+    txn_type: TxnType = TxnType.standard
+    notes: str | None = None
+    counter_account_id: UUID | None = None
 
 
 class NatureUpdate(BaseModel):

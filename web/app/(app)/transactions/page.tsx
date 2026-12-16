@@ -3,6 +3,7 @@ import { getServerApi } from "@/lib/api/server";
 import { TransactionList } from "@/components/transaction-list";
 import { BankBadge } from "@/components/bank-badge";
 import { SearchBar } from "./search-bar";
+import { AddTransactionDialog } from "./add-transaction-dialog";
 import { formatINR } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -123,13 +124,16 @@ export default async function TransactionsPage({
             )}
           </p>
         </div>
-        <a
-          href={exportUrl}
-          download
-          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium hover:bg-muted transition-colors"
-        >
-          ↓ Export CSV
-        </a>
+        <div className="flex items-center gap-2 shrink-0">
+          <AddTransactionDialog holdings={holdings} defaultAccountId={account_id} />
+          <a
+            href={exportUrl}
+            download
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium hover:bg-muted transition-colors"
+          >
+            ↓ Export CSV
+          </a>
+        </div>
       </div>
 
       {/* Search bar */}

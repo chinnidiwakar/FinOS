@@ -80,7 +80,7 @@ from api.services.matcher import Candidate, match_or_insert
 from api.repos import connections as connections_repo
 from api.repos import sms_sender_rules as sms_sender_rules_repo
 from api.repos.bills import upsert_bill
-from api.repos.holdings import upsert_holding_valuation
+from api.repos.holdings import adjust_wallet_balance, upsert_holding_valuation
 from parsers.email_parser import NO_ACCOUNT_SENTINEL
 from parsers.sms_parser import parse_balance_sms, parse_sms, parse_statement_sms
 
@@ -299,6 +299,11 @@ async def _replay_sms_payload(
                 await reconcile_bills(db, holding.person_id)
             except Exception:
                 pass
+            if parsed.available_balance is None:
+                try:
+                    await adjust_wallet_balance(db, holding, signed, parsed.txn_date)
+                except Exception:
+                    pass
         return status
 
     summary = parse_statement_sms(raw, sender, received_at)
@@ -511,6 +516,11 @@ async def ingest_sms(
             await reconcile_bills(db, person_id)
         except Exception:
             logger.exception("ingest/sms: bill reconciliation failed for txn %s (non-fatal)", txn_id)
+        if parsed.available_balance is None:
+            try:
+                await adjust_wallet_balance(db, holding, signed, parsed.txn_date)
+            except Exception:
+                logger.exception("ingest/sms: wallet balance update failed for holding %s (non-fatal)", holding.id)
 
     logger.info(
         "ingest/sms: %s — %s %s %s last4=%s ref=%s",

@@ -170,3 +170,27 @@ def test_federal_onecard_and_yes_txn_sms():
     assert p2.account_last4 == "5236"
     assert p2.amount == Decimal("1296.82")
     assert p2.merchant == "UPI_AIRTEL"
+
+
+def test_amazonpay_cashback_email():
+    eml_path = Path("sensdata/Emails/Your cashback of ₹35.75 is here! .eml")
+    parsed = parse_email_raw(
+        eml_path.read_bytes(),
+        "Amazon Pay India <no-reply@amazonpay.in>",
+        "Your cashback of ₹35.75 is here!",
+        datetime(2026, 12, 15, 10, 0),
+    )
+    assert parsed is not None
+    assert parsed.bank == "amazon"
+    assert parsed.account_kind == "wallet"
+    assert parsed.direction == "credit"
+    assert parsed.amount == Decimal("35.75")
+    assert parsed.merchant == "Amazon Pay Cashback"
+
+
+def test_upi_lite_and_atm_transfer_classification():
+    from parsers.sms_parser import _classify
+    from api.models.transactions import TxnType
+
+    assert _classify("UPI LITE", "Debited towards UPI LITE") == TxnType.transfer
+    assert _classify("ATM WDL", "Cash withdrawal at ATM") == TxnType.transfer
