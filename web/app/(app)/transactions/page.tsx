@@ -217,6 +217,7 @@ export default async function TransactionsPage({
         accountMap={accountMap}
         usedCategories={usedCategories}
         counterparties={counterparties}
+        holdings={holdings}
       />
 
       {/* Pagination */}

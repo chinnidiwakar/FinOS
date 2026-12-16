@@ -1,13 +1,15 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { ChevronDown, ChevronUp, Coins, DollarSign, Euro, IndianRupee, PoundSterling } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ChevronDown, ChevronUp, Coins, DollarSign, Euro, IndianRupee, Pencil, PoundSterling, Trash2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { BankBadge } from "@/components/bank-badge";
 import { CategoryEdit } from "@/components/category-edit";
 import { NoteEdit } from "@/components/note-edit";
+import { AddTransactionDialog } from "@/app/(app)/transactions/add-transaction-dialog";
 import { formatDate, formatINR, formatTime } from "@/lib/utils";
-import type { Transaction } from "@/lib/api";
+import { api, type Holding, type Transaction } from "@/lib/api";
 
 interface AccountInfo {
   nickname: string;
@@ -20,6 +22,7 @@ interface Props {
   accountMap: Record<string, AccountInfo>;
   usedCategories: string[];
   counterparties?: { id: string; name: string }[];
+  holdings?: Holding[];
 }
 
 function amountColorClass(amt: number, t: Transaction) {
@@ -100,6 +103,8 @@ function TxnSignals({ t }: { t: Transaction }) {
     tags.push({ label: "SMS", className: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:border-amber-700" });
   if (t.source === "email")
     tags.push({ label: "Email", className: "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/30 dark:text-purple-400 dark:border-purple-700" });
+  if (t.source === "manual")
+    tags.push({ label: "Manual", className: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-700" });
   if (t.observation_count > 1)
     tags.push({ label: `🔗 ${t.observation_count} sources`, className: "bg-blue-50 text-blue-600 border-blue-200 dark:bg-blue-900/30 dark:text-blue-400 dark:border-blue-700" });
   if (!tags.length) return null;
@@ -114,13 +119,29 @@ function TxnSignals({ t }: { t: Transaction }) {
 
 // ── Expanded detail panel ─────────────────────────────────────────────────────
 
-function DetailPanel({ t, usedCategories, counterparties, onCollapse, onNoteChange }: { t: Transaction; usedCategories: string[]; counterparties?: { id: string; name: string }[]; onCollapse: () => void; onNoteChange: (note: string | null) => void }) {
+function DetailPanel({ t, usedCategories, counterparties, holdings, onCollapse, onNoteChange }: { t: Transaction; usedCategories: string[]; counterparties?: { id: string; name: string }[]; holdings?: Holding[]; onCollapse: () => void; onNoteChange: (note: string | null) => void }) {
+  const router = useRouter();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [delError, setDelError] = useState<string | null>(null);
   const meta: string[] = [];
   if (t.txn_ref) meta.push(`Ref: ${t.txn_ref}`);
   meta.push(`Source: ${t.source}`);
   meta.push(`Confidence: ${t.confidence}`);
   if (t.is_pending) meta.push("Pending");
   if (t.observation_count > 1) meta.push(`${t.observation_count} observations`);
+
+  async function handleDelete() {
+    setDeleting(true);
+    setDelError(null);
+    try {
+      await api.transactions.delete(t.id);
+      router.refresh();
+    } catch (err) {
+      setDelError(err instanceof Error ? err.message : "Failed to delete");
+      setDeleting(false);
+    }
+  }
 
   return (
     <div className="border-l-2 border-primary/30 ml-1 pl-4 space-y-5">
@@ -157,27 +178,76 @@ function DetailPanel({ t, usedCategories, counterparties, onCollapse, onNoteChan
         <NoteEdit txnId={t.id} notes={t.notes} inline onChange={onNoteChange} />
       </div>
 
-      {/* Collapse button */}
-      <button
-        onClick={onCollapse}
-        className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-      >
-        <ChevronUp className="h-3.5 w-3.5" />
-        Collapse
-      </button>
+      {/* Collapse + manual-only Edit/Delete actions */}
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          onClick={onCollapse}
+          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ChevronUp className="h-3.5 w-3.5" />
+          Collapse
+        </button>
+        {t.source === "manual" && (
+          <>
+            {holdings && (
+              <AddTransactionDialog
+                holdings={holdings}
+                initialTxn={t}
+                trigger={
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <Pencil className="h-3 w-3" /> Edit
+                  </button>
+                }
+              />
+            )}
+            {!confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1 text-xs text-destructive/80 hover:text-destructive transition-colors"
+              >
+                <Trash2 className="h-3 w-3" /> Delete
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDelete}
+                  className="font-medium text-destructive hover:underline disabled:opacity-50"
+                >
+                  {deleting ? "Deleting…" : "Confirm delete"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+            {delError && <span className="text-xs text-destructive">{delError}</span>}
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
 // ── Mobile card list ──────────────────────────────────────────────────────────
 
-function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties }: {
+function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties, holdings }: {
   t: Transaction;
   acct: AccountInfo | undefined;
   expanded: boolean;
   onToggle: () => void;
   usedCategories: string[];
   counterparties?: { id: string; name: string }[];
+  holdings?: Holding[];
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
@@ -248,14 +318,14 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
       {/* Expanded detail */}
       {expanded && (
         <div className="px-4 py-4 bg-muted/10">
-          <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} onCollapse={onToggle} onNoteChange={setCurrentNote} />
+          <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} holdings={holdings} onCollapse={onToggle} onNoteChange={setCurrentNote} />
         </div>
       )}
     </div>
   );
 }
 
-function MobileList({ transactions, accountMap, usedCategories, counterparties }: Props) {
+function MobileList({ transactions, accountMap, usedCategories, counterparties, holdings }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const toggle = useCallback((id: string) => setExpandedId(prev => prev === id ? null : id), []);
 
@@ -271,6 +341,7 @@ function MobileList({ transactions, accountMap, usedCategories, counterparties }
             onToggle={() => toggle(t.id)}
             usedCategories={usedCategories}
             counterparties={counterparties}
+            holdings={holdings}
           />
         ))}
       </CardContent>
@@ -280,13 +351,14 @@ function MobileList({ transactions, accountMap, usedCategories, counterparties }
 
 // ── Desktop table ─────────────────────────────────────────────────────────────
 
-function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterparties }: {
+function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterparties, holdings }: {
   t: Transaction;
   acct: AccountInfo | undefined;
   expanded: boolean;
   onToggle: () => void;
   usedCategories: string[];
   counterparties?: { id: string; name: string }[];
+  holdings?: Holding[];
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
@@ -357,7 +429,7 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
       {expanded && (
         <tr className="border-b bg-muted/5">
           <td colSpan={6} className="px-6 py-5">
-            <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} onCollapse={onToggle} onNoteChange={setCurrentNote} />
+            <DetailPanel t={t} usedCategories={usedCategories} counterparties={counterparties} holdings={holdings} onCollapse={onToggle} onNoteChange={setCurrentNote} />
           </td>
         </tr>
       )}
@@ -365,7 +437,7 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
   );
 }
 
-function DesktopTable({ transactions, accountMap, usedCategories, counterparties }: Props) {
+function DesktopTable({ transactions, accountMap, usedCategories, counterparties, holdings }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const toggle = useCallback((id: string) => setExpandedId(prev => prev === id ? null : id), []);
 
@@ -397,6 +469,7 @@ function DesktopTable({ transactions, accountMap, usedCategories, counterparties
                     onToggle={() => toggle(t.id)}
                     usedCategories={usedCategories}
                     counterparties={counterparties}
+                    holdings={holdings}
                   />
                 ))}
               </tbody>

@@ -7,15 +7,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, delete as sa_delete, func, select, update as sa_update
 
 from api.core.deps import DB, PersonID
-from api.models.holdings import Holding
-from api.models.transactions import NATURE_CATEGORY_LABELS, Transaction, TxnType, VALID_NATURES, MoneyNature
+from api.models.bills import Bill
+from api.models.holdings import Holding, HoldingFlow
+from api.models.transactions import NATURE_CATEGORY_LABELS, Transaction, TransactionSplit, TxnType, VALID_NATURES, MoneyNature
 from api.repos.holdings import adjust_wallet_balance, get_holding
 from api.schemas.transactions import (
     CategoryUpdate, NatureUpdate, NoteUpdate, PaginatedTransactions,
-    TransactionCreate, TransactionRead, resolve_txn_type,
+    TransactionCreate, TransactionRead, TransactionUpdate, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
 
@@ -282,6 +283,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
     signed = -body.amount if body.direction == "debit" else body.amount
     eff_type = TxnType.transfer if counter_holding is not None else resolve_txn_type(body.category, body.txn_type)
     eff_category = body.category or ("Transfer" if eff_type == TxnType.transfer else None)
+    xfer_ref = f"manual_xfer:{uuid.uuid4()}" if counter_holding is not None else None
 
     txn = Transaction(
         person_id=person_id,
@@ -292,6 +294,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         description_raw=body.description.strip(),
         merchant_clean=body.merchant.strip() if body.merchant else None,
         user_category=eff_category,
+        txn_ref=xfer_ref,
         notes=body.notes,
         source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
         source="manual",
@@ -312,6 +315,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
             description_raw=f"{body.description.strip()} ({holding.nickname} → {counter_holding.nickname})",
             merchant_clean=body.merchant.strip() if body.merchant else None,
             user_category="Transfer",
+            txn_ref=xfer_ref,
             notes=body.notes,
             source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
             source="manual",
@@ -332,9 +336,80 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
     return txn
 
 
+@router.patch("/{txn_id}", response_model=TransactionRead)
+async def update_manual_transaction(
+    txn_id: UUID, body: TransactionUpdate, db: DB, person_id: PersonID,
+):
+    """Edit a manually entered transaction (never edits bank-synced rows)."""
+    result = await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )
+    txn = result.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if txn.source != "manual":
+        raise HTTPException(status_code=400, detail="Only manually added transactions can be edited")
+
+    old_holding = await get_holding(db, txn.account_id, person_id)
+    old_amount = txn.amount
+    old_date = txn.txn_date
+
+    new_holding = old_holding
+    if body.account_id is not None and body.account_id != txn.account_id:
+        new_holding = await get_holding(db, body.account_id, person_id)
+        if new_holding is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        txn.account_id = new_holding.id
+
+    if body.txn_date is not None:
+        txn.txn_date = body.txn_date
+    if body.amount is not None or body.direction is not None:
+        mag = body.amount if body.amount is not None else abs(txn.amount)
+        direction = body.direction or ("debit" if txn.amount < 0 else "credit")
+        txn.amount = -mag if direction == "debit" else mag
+    if body.description is not None:
+        txn.description_raw = body.description.strip()
+    if "merchant" in body.model_fields_set:
+        txn.merchant_clean = body.merchant.strip() if body.merchant else None
+    if "category" in body.model_fields_set:
+        txn.user_category = body.category
+    if "notes" in body.model_fields_set:
+        txn.notes = body.notes
+    if body.txn_type is not None or "category" in body.model_fields_set:
+        txn.txn_type = resolve_txn_type(txn.user_category, body.txn_type or txn.txn_type)
+
+    await db.commit()
+
+    if old_holding is not None and new_holding is not None and old_holding.id == new_holding.id:
+        await adjust_wallet_balance(db, new_holding, txn.amount - old_amount, txn.txn_date)
+    else:
+        if old_holding is not None:
+            await adjust_wallet_balance(db, old_holding, -old_amount, old_date)
+        if new_holding is not None:
+            await adjust_wallet_balance(db, new_holding, txn.amount, txn.txn_date)
+
+    await db.refresh(txn)
+    return txn
+
+
+async def _cleanup_txn_links(db: DB, txn_id: UUID, person_id: UUID) -> None:
+    """Clear FK references and reopen any bill settled by this transaction."""
+    await db.execute(sa_delete(TransactionSplit).where(TransactionSplit.transaction_id == txn_id))
+    await db.execute(
+        sa_update(HoldingFlow)
+        .where(HoldingFlow.linked_transaction_id == txn_id)
+        .values(linked_transaction_id=None)
+    )
+    await db.execute(
+        sa_update(Bill)
+        .where(Bill.person_id == person_id, Bill.paid_txn_id == txn_id)
+        .values(status="open", paid_txn_id=None, paid_at=None)
+    )
+
+
 @router.delete("/{txn_id}")
 async def delete_manual_transaction(txn_id: UUID, db: DB, person_id: PersonID):
-    """Delete a manually entered transaction (never deletes bank-synced rows)."""
+    """Delete a manually entered transaction (and its paired transfer leg if any)."""
     result = await db.execute(
         select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
     )
@@ -344,14 +419,30 @@ async def delete_manual_transaction(txn_id: UUID, db: DB, person_id: PersonID):
     if txn.source != "manual":
         raise HTTPException(status_code=400, detail="Only manually added transactions can be deleted")
 
-    holding = await get_holding(db, txn.account_id, person_id)
-    delta = -txn.amount
-    txn_date = txn.txn_date
-    await db.delete(txn)
+    to_delete = [txn]
+    if txn.txn_ref and txn.txn_ref.startswith("manual_xfer:"):
+        sib_res = await db.execute(
+            select(Transaction).where(
+                Transaction.person_id == person_id,
+                Transaction.txn_ref == txn.txn_ref,
+                Transaction.id != txn.id,
+                Transaction.source == "manual",
+            )
+        )
+        to_delete.extend(sib_res.scalars().all())
+
+    adjustments: list[tuple[Holding, Decimal, date]] = []
+    for row in to_delete:
+        holding = await get_holding(db, row.account_id, person_id)
+        if holding is not None:
+            adjustments.append((holding, -row.amount, row.txn_date))
+        await _cleanup_txn_links(db, row.id, person_id)
+        await db.delete(row)
+
     await db.commit()
 
-    if holding is not None:
-        await adjust_wallet_balance(db, holding, delta, txn_date)
-    return {"deleted": True}
+    for holding, delta, dt in adjustments:
+        await adjust_wallet_balance(db, holding, delta, dt)
+    return {"deleted": len(to_delete)}
 
 

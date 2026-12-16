@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api, type Holding } from "@/lib/api";
+import { api, type Holding, type Transaction } from "@/lib/api";
 
 type Mode = "expense" | "income" | "transfer";
 
@@ -26,25 +26,36 @@ const COMMON_CATEGORIES = [
 export function AddTransactionDialog({
   holdings,
   defaultAccountId,
+  initialTxn,
+  trigger,
 }: {
   holdings: Holding[];
   defaultAccountId?: string;
+  initialTxn?: Transaction;
+  trigger?: React.ReactNode;
 }) {
   const router = useRouter();
+  const isEdit = !!initialTxn;
   const activeAccounts = holdings.filter(h =>
     h.is_active && ["savings_account", "current_account", "credit_card", "wallet"].includes(h.holding_type),
   );
   const defaultWallet = activeAccounts.find(h => h.holding_type === "wallet");
 
+  const initMode: Mode = initialTxn
+    ? (initialTxn.txn_type === "transfer" ? "transfer" : parseFloat(initialTxn.amount) > 0 ? "income" : "expense")
+    : "expense";
+
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<Mode>("expense");
-  const [accountId, setAccountId] = useState<string>(defaultAccountId ?? defaultWallet?.id ?? activeAccounts[0]?.id ?? "");
+  const [mode, setMode] = useState<Mode>(initMode);
+  const [accountId, setAccountId] = useState<string>(
+    initialTxn?.account_id ?? defaultAccountId ?? defaultWallet?.id ?? activeAccounts[0]?.id ?? "",
+  );
   const [counterAccountId, setCounterAccountId] = useState<string>(defaultWallet?.id ?? "");
-  const [amount, setAmount] = useState("");
-  const [txnDate, setTxnDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [description, setDescription] = useState("");
-  const [category, setCategory] = useState("Food & Dining");
-  const [notes, setNotes] = useState("");
+  const [amount, setAmount] = useState(initialTxn ? String(Math.abs(parseFloat(initialTxn.amount))) : "");
+  const [txnDate, setTxnDate] = useState(() => initialTxn?.txn_date ?? new Date().toISOString().slice(0, 10));
+  const [description, setDescription] = useState(initialTxn?.description_raw ?? "");
+  const [category, setCategory] = useState(initialTxn?.user_category ?? initialTxn?.category ?? "Food & Dining");
+  const [notes, setNotes] = useState(initialTxn?.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,29 +66,43 @@ export function AddTransactionDialog({
       setError("Enter a valid account and positive amount.");
       return;
     }
-    if (mode === "transfer" && (!counterAccountId || counterAccountId === accountId)) {
+    if (!isEdit && mode === "transfer" && (!counterAccountId || counterAccountId === accountId)) {
       setError("Pick two different accounts for a transfer.");
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      await api.transactions.create({
-        account_id: accountId,
-        txn_date: txnDate,
-        amount: num,
-        direction: mode === "income" ? "credit" : "debit",
-        description: description.trim() || (mode === "transfer" ? "Wallet / Cash Top-up" : "Manual transaction"),
-        merchant: description.trim() || null,
-        category: mode === "transfer" ? "Transfer" : category,
-        txn_type: mode === "transfer" ? "transfer" : "standard",
-        notes: notes.trim() || null,
-        counter_account_id: mode === "transfer" ? counterAccountId : null,
-      });
+      if (isEdit && initialTxn) {
+        await api.transactions.update(initialTxn.id, {
+          account_id: accountId,
+          txn_date: txnDate,
+          amount: num,
+          direction: mode === "income" ? "credit" : "debit",
+          description: description.trim() || "Manual transaction",
+          merchant: description.trim() || null,
+          category: mode === "transfer" ? "Transfer" : category,
+          txn_type: mode === "transfer" ? "transfer" : "standard",
+          notes: notes.trim() || null,
+        });
+      } else {
+        await api.transactions.create({
+          account_id: accountId,
+          txn_date: txnDate,
+          amount: num,
+          direction: mode === "income" ? "credit" : "debit",
+          description: description.trim() || (mode === "transfer" ? "Wallet / Cash Top-up" : "Manual transaction"),
+          merchant: description.trim() || null,
+          category: mode === "transfer" ? "Transfer" : category,
+          txn_type: mode === "transfer" ? "transfer" : "standard",
+          notes: notes.trim() || null,
+          counter_account_id: mode === "transfer" ? counterAccountId : null,
+        });
+        setAmount("");
+        setDescription("");
+        setNotes("");
+      }
       setOpen(false);
-      setAmount("");
-      setDescription("");
-      setNotes("");
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save transaction");
@@ -89,13 +114,15 @@ export function AddTransactionDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="default" className="shrink-0 gap-1.5 text-xs">
-          <Plus className="h-3.5 w-3.5" /> Add transaction
-        </Button>
+        {trigger ?? (
+          <Button size="sm" variant="default" className="shrink-0 gap-1.5 text-xs">
+            <Plus className="h-3.5 w-3.5" /> Add transaction
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Add manual transaction</DialogTitle>
+          <DialogTitle>{isEdit ? "Edit manual transaction" : "Add manual transaction"}</DialogTitle>
         </DialogHeader>
         <div className="grid grid-cols-3 gap-1 rounded-md bg-muted p-1 text-xs">
           {(["expense", "income", "transfer"] as Mode[]).map(m => (
@@ -113,7 +140,7 @@ export function AddTransactionDialog({
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="space-y-1">
-            <Label className="text-xs">{mode === "transfer" ? "From account" : "Account / Wallet"}</Label>
+            <Label className="text-xs">{!isEdit && mode === "transfer" ? "From account" : "Account / Wallet"}</Label>
             <Select value={accountId} onValueChange={setAccountId}>
               <SelectTrigger><SelectValue placeholder="Select account" /></SelectTrigger>
               <SelectContent>
@@ -123,7 +150,7 @@ export function AddTransactionDialog({
               </SelectContent>
             </Select>
           </div>
-          {mode === "transfer" && (
+          {!isEdit && mode === "transfer" && (
             <div className="space-y-1">
               <Label className="text-xs">To account / Wallet</Label>
               <Select value={counterAccountId} onValueChange={setCounterAccountId}>

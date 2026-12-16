@@ -130,7 +130,25 @@ export function buildApi(options?: { sessionCookie?: string }) {
           body: JSON.stringify(body),
         }),
       delete: (id: string) =>
-        f<{ deleted: boolean }>(`/transactions/${id}`, { method: "DELETE" }),
+        f<{ deleted: number | boolean }>(`/transactions/${id}`, { method: "DELETE" }),
+      update: (
+        id: string,
+        body: {
+          account_id?: string;
+          txn_date?: string;
+          amount?: number;
+          direction?: "debit" | "credit";
+          description?: string;
+          merchant?: string | null;
+          category?: string | null;
+          txn_type?: string;
+          notes?: string | null;
+        },
+      ) =>
+        f<Transaction>(`/transactions/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        }),
     },
     counterparties: {
       list: () => f<Counterparty[]>("/counterparties"),

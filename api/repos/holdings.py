@@ -184,9 +184,11 @@ async def adjust_wallet_balance(
         return
     snaps = await get_latest_valuations(session, [holding.id])
     snap = snaps.get(holding.id)
+    if snap is not None and as_of_date < snap.as_of_date:
+        # A newer balance snapshot already accounts for historical dates.
+        return
     new_val = (snap.value if snap else Decimal(0)) + delta
-    eff_date = max(snap.as_of_date, as_of_date) if snap else as_of_date
-    await upsert_holding_valuation(session, holding.id, eff_date, new_val, source="parser")
+    await upsert_holding_valuation(session, holding.id, as_of_date, new_val, source="parser")
 
 
 @dataclass

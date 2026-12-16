@@ -61,6 +61,18 @@ class TransactionCreate(BaseModel):
     counter_account_id: UUID | None = None
 
 
+class TransactionUpdate(BaseModel):
+    account_id: UUID | None = None
+    txn_date: date | None = None
+    amount: Decimal | None = Field(default=None, gt=0)
+    direction: Literal["debit", "credit"] | None = None
+    description: str | None = Field(default=None, min_length=1, max_length=500)
+    merchant: str | None = None
+    category: str | None = None
+    txn_type: TxnType | None = None
+    notes: str | None = None
+
+
 class NatureUpdate(BaseModel):
     """Tag a transaction as "not my money" (or clear it).
 
