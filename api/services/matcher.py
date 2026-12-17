@@ -21,7 +21,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, literal, or_, select
@@ -48,6 +48,7 @@ _WINDOW_DAYS = {"statement": 3, "email": 3, "sms": 3}
 # collide by accident.
 _MIN_PREFIX_LEN = 10
 _FOREX_TAG_RE = re.compile(r"^\[([A-Z]{3}\s+[\d,]+(?:\.\d+)?)\]\s*")
+_FOREX_TAG_PARTS_RE = re.compile(r"^([A-Z]{3})\s+([\d,]+(?:\.\d+)?)$")
 
 
 def _extract_forex_tag(description_raw: str | None) -> str | None:
@@ -55,6 +56,19 @@ def _extract_forex_tag(description_raw: str | None) -> str | None:
         return None
     m = _FOREX_TAG_RE.match(description_raw)
     return m.group(1) if m else None
+
+
+def _parse_forex_tag(tag: str | None) -> tuple[str, Decimal] | None:
+    """Split a tag body like 'USD 2.00' into (currency, amount)."""
+    if not tag:
+        return None
+    m = _FOREX_TAG_PARTS_RE.match(tag.strip())
+    if not m:
+        return None
+    try:
+        return m.group(1), Decimal(m.group(2).replace(",", ""))
+    except InvalidOperation:
+        return None
 
 
 def _norm_alnum(s: str | None) -> str:
@@ -231,12 +245,16 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                 Transaction.source != c.source,          # (a) cross-source only
             ).limit(4)
         )
+        c_fx_tier1 = _parse_forex_tag(_extract_forex_tag(c.description_raw))
         cands = [
             t for t in res.scalars()
             # (b) one side must be SMS or email (the provisional being confirmed)
             if {c.source, t.source} & {"sms", "email"}
             # (c) refs present on both sides and not matching → different events
             and not (c_ref and t.txn_ref and not _ref_match(c_ref, _normalize_ref(t.txn_ref) or t.txn_ref))
+            # (d) forex alerts all share amount=0, so a plain amount match is
+            # meaningless between them — Tier 1.6 compares currency+amount+merchant.
+            and not (c_fx_tier1 or _parse_forex_tag(_extract_forex_tag(t.description_raw)))
         ]
         # Exactly one candidate → confident same-event. Multiple → check the exact
         # calendar date before giving up: a recurring same-amount merchant (e.g. a
@@ -304,6 +322,45 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                 match = fx_cands[0]
             elif len(fx_cands) > 1:
                 same_day = [t for t in fx_cands if t.txn_date == c.txn_date]
+                if len(same_day) == 1:
+                    match = same_day[0]
+
+    # ── Tier 1.6: alert-to-alert forex match (SMS ↔ email before statement) ────
+    # Tier 1.5 only bridges an alert to a *statement* row, so the SMS and the
+    # email for the same card swipe both stay as separate pending rows until the
+    # statement arrives. Both carry the same "[USD 2.00]" tag, account and day,
+    # so match them directly on (currency, amount, merchant overlap).
+    if match is None and c.source in ("sms", "email"):
+        c_fx = _parse_forex_tag(_extract_forex_tag(c.description_raw))
+        if c_fx and c.amount == Decimal("0.00"):
+            lo, hi = c.txn_date - timedelta(days=window), c.txn_date + timedelta(days=window)
+            res = await session.execute(
+                select(Transaction).where(
+                    Transaction.account_id == c.account_id,
+                    Transaction.amount == Decimal("0.00"),
+                    Transaction.source.in_(("sms", "email")),
+                    Transaction.source != c.source,
+                    Transaction.txn_date >= lo,
+                    Transaction.txn_date <= hi,
+                    Transaction.description_raw.like("[%]%"),
+                ).limit(10)
+            )
+            c_currency, c_fx_amount = c_fx
+            fx_alerts = []
+            for t in res.scalars():
+                t_fx = _parse_forex_tag(_extract_forex_tag(t.description_raw))
+                if not t_fx or t_fx != (c_currency, c_fx_amount):
+                    continue
+                # Merchant overlap guards against two distinct foreign swipes of
+                # the exact same amount on the same card within the window.
+                if _forex_merchant_matches(c.merchant_clean, t.description_raw) or (
+                    _forex_merchant_matches(t.merchant_clean, c.description_raw)
+                ):
+                    fx_alerts.append(t)
+            if len(fx_alerts) == 1:
+                match = fx_alerts[0]
+            elif len(fx_alerts) > 1:
+                same_day = [t for t in fx_alerts if t.txn_date == c.txn_date]
                 if len(same_day) == 1:
                     match = same_day[0]
 

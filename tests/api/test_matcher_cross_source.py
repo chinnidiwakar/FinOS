@@ -9,7 +9,14 @@ from uuid import uuid4
 import pytest
 
 from api.models.transactions import TxnType
-from api.services.matcher import Candidate, _authority, _normalize_ref, _ref_match, match_or_insert
+from api.services.matcher import (
+    Candidate,
+    _authority,
+    _normalize_ref,
+    _parse_forex_tag,
+    _ref_match,
+    match_or_insert,
+)
 
 
 def test_authority_hierarchy():
@@ -138,3 +145,111 @@ async def test_statement_upgrades_truncated_ref_and_sms_fills_time():
     assert existing.txn_time == time(9, 15, 0)
     assert existing.merchant_clean == "Groww"
     assert existing.observation_count == 3
+
+
+def test_parse_forex_tag():
+    assert _parse_forex_tag("USD 2.00") == ("USD", Decimal("2.00"))
+    assert _parse_forex_tag("USD 1,234.56") == ("USD", Decimal("1234.56"))
+    assert _parse_forex_tag("garbage") is None
+    assert _parse_forex_tag(None) is None
+
+
+def _pending_fx(acct, pid, *, source, desc, merchant, txn_date=date(2026, 12, 17)):
+    return SimpleNamespace(
+        id=uuid4(),
+        account_id=acct,
+        person_id=pid,
+        txn_date=txn_date,
+        txn_time=None,
+        amount=Decimal("0.00"),
+        txn_type=TxnType.standard,
+        description_raw=desc,
+        merchant_clean=merchant,
+        source=source,
+        txn_ref=None,
+        is_pending=True,
+        confidence="provisional",
+        user_category=None,
+        observation_count=1,
+        source_row_hash=f"hash-{source}",
+    )
+
+
+def _session_returning(rows):
+    res = MagicMock()
+    res.scalars.return_value = rows
+    session = AsyncMock()
+    session.execute.return_value = res
+    return session
+
+
+async def test_sms_and_email_forex_alerts_merge():
+    """The exact observed case: SMS + email for one USD swipe on the same card/day."""
+    acct, pid = uuid4(), uuid4()
+    sms_row = _pending_fx(
+        acct, pid,
+        source="sms",
+        desc="[USD 2.00] spent on YES BANK Card X6109 @CW LABS",
+        merchant="CW LABS",
+    )
+    session = _session_returning([sms_row])
+
+    cand = Candidate(
+        account_id=acct,
+        person_id=pid,
+        txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"),
+        description_raw="[USD 2.00] CW LABS PVT LTD - YES BANK CC ••6109",
+        source="email",
+        merchant_clean="CW LABS PVT LTD",
+    )
+    txn_id, status = await match_or_insert(session, cand)
+    assert status == "merged"          # email outranks provisional sms
+    assert txn_id == sms_row.id
+    assert sms_row.source == "email"
+    assert sms_row.is_pending is False
+    assert sms_row.observation_count == 2
+
+
+async def test_forex_alert_different_amount_does_not_merge():
+    acct, pid = uuid4(), uuid4()
+    other = _pending_fx(
+        acct, pid,
+        source="sms",
+        desc="[USD 9.99] spent on YES BANK Card X6109 @SOME STORE",
+        merchant="SOME STORE",
+    )
+    session = _session_returning([other])
+    cand = Candidate(
+        account_id=acct,
+        person_id=pid,
+        txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"),
+        description_raw="[USD 2.00] CW LABS PVT LTD - YES BANK CC ••6109",
+        source="email",
+        merchant_clean="CW LABS PVT LTD",
+    )
+    _, status = await match_or_insert(session, cand)
+    assert status == "inserted"
+
+
+async def test_forex_alert_same_amount_different_merchant_does_not_merge():
+    acct, pid = uuid4(), uuid4()
+    other = _pending_fx(
+        acct, pid,
+        source="sms",
+        desc="[USD 2.00] spent on YES BANK Card X6109 @ANOTHER SHOP",
+        merchant="ANOTHER SHOP",
+    )
+    session = _session_returning([other])
+    cand = Candidate(
+        account_id=acct,
+        person_id=pid,
+        txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"),
+        description_raw="[USD 2.00] CW LABS PVT LTD - YES BANK CC ••6109",
+        source="email",
+        merchant_clean="CW LABS PVT LTD",
+    )
+    _, status = await match_or_insert(session, cand)
+    assert status == "inserted"

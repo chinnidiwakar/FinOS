@@ -42,7 +42,13 @@ DATABASE_URL = os.environ.get(
 
 sys.path.insert(0, ".")
 from api.models.transactions import Transaction, TxnType  # noqa: E402
-from api.services.matcher import _AUTHORITY, _ref_match  # noqa: E402
+from api.services.matcher import (  # noqa: E402
+    _AUTHORITY,
+    _extract_forex_tag,
+    _forex_merchant_matches,
+    _parse_forex_tag,
+    _ref_match,
+)
 from parsers.reference import extract_reference_value  # noqa: E402
 
 
@@ -235,6 +241,39 @@ async def run(apply: bool) -> None:
             p4_rows += 1
             await _merge_cluster(session, cluster, apply, fk_cols)
         print(f"\nPhase 4 (1:1 cross-source): {p4_clusters} clusters, {p4_rows} rows to remove")
+
+        # ── Phase 5: alert-to-alert forex pairs (SMS ↔ email, amount=0) ────────
+        # Both alerts for one foreign swipe are stored with amount=0 and a
+        # "[USD 2.00]" tag, so Phases 2-4 (which group by amount) never see them.
+        # Group by the tag instead and merge sms+email pairs on the same account
+        # and day, using merchant overlap as the identity check.
+        all_rows = list((await session.execute(select(Transaction))).scalars())
+        fx_groups: dict[tuple, list] = defaultdict(list)
+        for t in all_rows:
+            fx = _parse_forex_tag(_extract_forex_tag(t.description_raw))
+            if fx and t.amount == 0 and t.source in ("sms", "email"):
+                fx_groups[(t.account_id, t.txn_date, fx)].append(t)
+
+        p5_clusters = p5_rows = 0
+        for cluster in fx_groups.values():
+            sources = {r.source for r in cluster}
+            if len(cluster) < 2 or sources != {"sms", "email"}:
+                continue  # need exactly one sms + one (or more) email
+            sms_rows = [r for r in cluster if r.source == "sms"]
+            email_rows = [r for r in cluster if r.source == "email"]
+            if len(sms_rows) != 1:
+                continue  # multiple SMS alerts → ambiguous, leave for manual review
+            pair = [sms_rows[0]] + email_rows
+            if not all(
+                _forex_merchant_matches(sms_rows[0].merchant_clean, e.description_raw)
+                or _forex_merchant_matches(e.merchant_clean, sms_rows[0].description_raw)
+                for e in email_rows
+            ):
+                continue  # different merchant → not the same event
+            p5_clusters += 1
+            p5_rows += len(pair) - 1
+            await _merge_cluster(session, pair, apply, fk_cols)
+        print(f"\nPhase 5 (forex alert pairs): {p5_clusters} clusters, {p5_rows} rows to remove")
 
         if apply:
             await session.commit()
