@@ -27,16 +27,29 @@ interface Props {
 
 function amountColorClass(amt: number, t: Transaction) {
   if (amt < 0) return "text-destructive";
-  if (t.txn_type === "cc_payment") return "text-muted-foreground";
+  if (amt === 0 || t.txn_type === "cc_payment") return "text-muted-foreground";
   return "text-green-600 dark:text-green-400";
 }
 
-const FOREX_TAG_RE = /^\[([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\]\s*(.*)$/;
+const FOREX_TAG_RE = /^\[([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\]\s*([\s\S]*)$/;
 
 function parseForex(descriptionRaw: string): { currency: string; fxAmount: string; cleanDesc: string } | null {
   const m = FOREX_TAG_RE.exec(descriptionRaw);
   if (!m) return null;
   return { currency: m[1], fxAmount: m[2], cleanDesc: m[3] || descriptionRaw };
+}
+
+function getForexInfo(t: Transaction): { currency: string; fxAmount: string; cleanDesc: string } | null {
+  const parsed = parseForex(t.description_raw);
+  const typed = t as Transaction & { fx_currency?: string | null; fx_amount?: string | number | null };
+  if (typed.fx_currency && typed.fx_amount != null) {
+    return {
+      currency: typed.fx_currency,
+      fxAmount: String(typed.fx_amount),
+      cleanDesc: parsed?.cleanDesc ?? t.description_raw,
+    };
+  }
+  return parsed;
 }
 
 function CurrencyIcon({ currency, className = "h-3 w-3" }: { currency: string; className?: string }) {
@@ -55,7 +68,7 @@ function CurrencyIcon({ currency, className = "h-3 w-3" }: { currency: string; c
 }
 
 function AmountDisplay({ t, amt }: { t: Transaction; amt: number }) {
-  const fx = parseForex(t.description_raw);
+  const fx = getForexInfo(t);
   if (!fx) {
     return (
       <span className={`font-mono font-semibold ${amountColorClass(amt, t)}`}>
@@ -251,7 +264,7 @@ function MobileRow({ t, acct, expanded, onToggle, usedCategories, counterparties
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
-  const fx = parseForex(t.description_raw);
+  const fx = getForexInfo(t);
   const rawDesc = fx ? fx.cleanDesc : t.description_raw;
   const primaryDesc = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : rawDesc;
   const secondaryDesc = primaryDesc !== rawDesc ? rawDesc : (t.merchant_clean && t.merchant_clean !== rawDesc ? t.merchant_clean : null);
@@ -362,7 +375,7 @@ function DesktopRow({ t, acct, expanded, onToggle, usedCategories, counterpartie
 }) {
   const [currentNote, setCurrentNote] = useState(t.notes);
   const amt = parseFloat(t.amount);
-  const fx = parseForex(t.description_raw);
+  const fx = getForexInfo(t);
   const rawDesc = fx ? fx.cleanDesc : t.description_raw;
   const primaryDesc = (t.source === "email" && t.merchant_clean) ? t.merchant_clean : rawDesc;
   const secondaryDesc = primaryDesc !== rawDesc ? rawDesc : (t.merchant_clean && t.merchant_clean !== rawDesc ? t.merchant_clean : null);

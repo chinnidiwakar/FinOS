@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
 // landing in a bank account — green "income" styling would be misleading.
 function amountColorClass(amt: number, txnType: string) {
   if (amt < 0) return "text-destructive";
-  if (txnType === "cc_payment") return "text-muted-foreground";
+  if (amt === 0 || txnType === "cc_payment") return "text-muted-foreground";
   return "text-green-600";
 }
 

@@ -73,8 +73,8 @@ function TxnRow({ txn, holdings }: { txn: Transaction; holdings: Record<string, 
           <CategoryEdit txnId={txn.id} category={txn.category} userCategory={txn.user_category} />
         </div>
       </td>
-      <td className={`px-4 py-2 text-right font-mono text-sm font-medium ${amt < 0 ? "text-destructive" : "text-green-600"}`}>
-        {amt < 0 ? "−" : "+"}{formatINR(amt)}
+      <td className={`px-4 py-2 text-right font-mono text-sm font-medium ${amt < 0 ? "text-destructive" : amt === 0 ? "text-muted-foreground" : "text-green-600"}`}>
+        {amt < 0 ? "−" : amt > 0 ? "+" : ""}{formatINR(amt)}
       </td>
     </tr>
   );
