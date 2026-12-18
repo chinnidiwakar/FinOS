@@ -41,6 +41,15 @@ _AUTHORITY = {"manual": 4, "statement": 3, "email": 2, "sms": 1}
 # Tier-1 date windows by source (days). Cards lag posting more than UPI.
 _WINDOW_DAYS = {"statement": 3, "email": 3, "sms": 3}
 
+# Tier 0 guards. A mandate/account ref (UMRN, RD account no) repeats every
+# month, so a ref match across a far-apart date is two installments, not one
+# event. Card swipes post up to ~10 days after the alert, so the guard is wide
+# enough not to break alert→statement matching.
+_TIER0_MAX_DAY_GAP = 45
+# Upper bound on Tier-1 candidates fetched. When the query hits this cap the
+# result may be truncated, so an apparent "exactly one" is NOT trusted.
+_TIER1_CANDIDATE_LIMIT = 20
+
 # Some banks print a *truncated* reference in their alert emails while the
 # statement carries the full one (e.g. Axis email "0000JT4J5WAAS" vs statement
 # "0000JT4J5WAAS8AIYI260901320352"). Treat refs as the same event when one is a
@@ -176,7 +185,11 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             ).limit(2)
         )
         # Re-check in Python so the SQL LIKE can't admit a too-short prefix.
-        rows = [t for t in res.scalars() if _ref_match(ref, t.txn_ref)]
+        rows = [
+            t for t in res.scalars()
+            if _ref_match(ref, t.txn_ref)
+            and abs((t.txn_date - c.txn_date).days) <= _TIER0_MAX_DAY_GAP
+        ]
         if len(rows) == 1:
             match = rows[0]
         # If >1 share a ref+direction (shouldn't happen), fall through to insert-safe path.
@@ -243,11 +256,21 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                 Transaction.txn_date >= lo,
                 Transaction.txn_date <= hi,
                 Transaction.source != c.source,          # (a) cross-source only
-            ).limit(4)
+            ).limit(_TIER1_CANDIDATE_LIMIT)
         )
+        fetched = list(res.scalars())
+        # A full page may be truncated: rows beyond the cap are invisible, so an
+        # apparent single candidate could really be one of many. Don't merge.
+        truncated = len(fetched) >= _TIER1_CANDIDATE_LIMIT
+        if truncated:
+            logger.info(
+                "matcher: Tier-1 candidate query hit its %d-row cap for amount=%s acct=%s "
+                "date=%s — not merging (cannot prove uniqueness)",
+                _TIER1_CANDIDATE_LIMIT, c.amount, c.account_id, c.txn_date,
+            )
         c_fx_tier1 = _parse_forex_tag(_extract_forex_tag(c.description_raw))
         cands = [
-            t for t in res.scalars()
+            t for t in fetched
             # (b) one side must be SMS or email (the provisional being confirmed)
             if {c.source, t.source} & {"sms", "email"}
             # (c) refs present on both sides and not matching → different events
@@ -262,7 +285,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
         # window while still having exactly one on the *same day* as the incoming
         # alert — that one is still an unambiguous match. Only truly ambiguous
         # (0 or 2+ same-day candidates) falls back to "don't merge".
-        if len(cands) == 1:
+        if len(cands) == 1 and not truncated:
             match = cands[0]
         elif len(cands) > 1:
             same_day = [t for t in cands if t.txn_date == c.txn_date]
@@ -395,18 +418,44 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             if existing_fx_tag and not incoming_fx_tag:
                 new_desc = f"[{existing_fx_tag}] {c.description_raw}"
 
+            # The losing source's wording (card, balance, timestamp) is the only
+            # place some details ever appear, so keep it appended rather than
+            # discarding it. Skipped when one text already contains the other.
+            loser_desc = match.description_raw
+            if (
+                loser_desc
+                and loser_desc not in new_desc
+                and new_desc not in loser_desc
+            ):
+                new_desc = f"{new_desc}\n{loser_desc}"
+
             match.amount          = c.amount
             match.txn_date        = c.txn_date
             match.description_raw = new_desc
             match.source          = c.source
-            match.is_pending      = False
-            match.confidence      = "manual" if match.user_category else _confidence_for(c.source)
+            # A forex alert carries amount=0 until the statement settles the INR
+            # value; it must not be presented as a confirmed row meanwhile.
+            if c.amount == Decimal("0.00"):
+                match.is_pending = True
+                match.confidence = "provisional"
+            else:
+                match.is_pending = False
+                match.confidence = "manual" if match.user_category else _confidence_for(c.source)
             match.observation_count += 1
             # Refresh idempotency key to the now-authoritative content so a
-            # re-upload of the same statement is a no-op.
-            match.source_row_hash = compute_source_row_hash(
+            # re-upload of the same statement is a no-op. Only when no other row
+            # holds it, otherwise the UNIQUE constraint would raise.
+            new_hash = compute_source_row_hash(
                 c.account_id, c.txn_date, c.amount, c.description_raw, c.balance
             )
+            taken = await session.scalar(
+                select(Transaction.id).where(
+                    Transaction.source_row_hash == new_hash,
+                    Transaction.id != match.id,
+                )
+            )
+            if taken is None:
+                match.source_row_hash = new_hash
             return match.id, "merged"
         else:
             # Incoming is same-or-less authoritative (e.g. SMS/email after statement).

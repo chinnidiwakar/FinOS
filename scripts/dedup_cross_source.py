@@ -75,7 +75,8 @@ async def _merge_cluster(session, cluster, apply: bool, fk_cols) -> None:
     if not apply:
         return
 
-    # Survivor inherits the strongest fields from its duplicates.
+    # Survivor inherits the strongest fields from its duplicates, so the merged
+    # row carries the union of what each source knew rather than one source's view.
     if not survivor.user_category:
         for d in dups:
             if d.user_category:
@@ -92,6 +93,31 @@ async def _merge_cluster(session, cluster, apply: bool, fk_cols) -> None:
         survivor.txn_ref = next((d.txn_ref for d in dups if d.txn_ref), None)
     elif any(d.txn_ref for d in dups):
         survivor.txn_ref = max((r.txn_ref for r in cluster if r.txn_ref), key=len)
+
+    # Time-of-day: alerts carry it, statements never do.
+    if survivor.txn_time is None:
+        survivor.txn_time = next((d.txn_time for d in sorted(dups, key=_survivor_key) if d.txn_time), None)
+
+    # A settled amount beats a pending 0 placeholder.
+    if survivor.amount == 0:
+        settled = next((d.amount for d in dups if d.amount != 0), None)
+        if settled is not None:
+            survivor.amount = settled
+
+    # Keep every source's raw text: the survivor's description first, then each
+    # duplicate's, so the SMS wording (balance, card, timestamp) is not lost when
+    # the email is the survivor. Forward-only detail on rows that had none.
+    if not survivor.category:
+        survivor.category = next((d.category for d in dups if d.category), None)
+    if survivor.counterparty_id is None:
+        survivor.counterparty_id = next((d.counterparty_id for d in dups if d.counterparty_id), None)
+    if survivor.merchant_id is None:
+        survivor.merchant_id = next((d.merchant_id for d in dups if d.merchant_id), None)
+    extra_descs = [d.description_raw for d in dups if d.description_raw and d.description_raw != survivor.description_raw]
+    if extra_descs:
+        survivor.description_raw = survivor.description_raw + "\n" + "\n".join(extra_descs)
+
+    survivor.is_pending = False
     survivor.observation_count = sum(r.observation_count for r in cluster)
 
     # Repoint FKs, then delete the duplicates.

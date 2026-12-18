@@ -296,7 +296,16 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         user_category=eff_category,
         txn_ref=xfer_ref,
         notes=body.notes,
-        source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
+        # Deterministic for transfers (shared xfer_ref ties both legs to one
+        # entry); for a plain entry the same (account, date, amount, text)
+        # re-posted is the same row, so ON CONFLICT makes it idempotent.
+        source_row_hash=(
+            hashlib.sha256(f"manual|{xfer_ref}".encode()).hexdigest()
+            if xfer_ref
+            else hashlib.sha256(
+                f"manual|{holding.id}|{body.txn_date}|{signed}|{body.description.strip()}".encode()
+            ).hexdigest()
+        ),
         source="manual",
         confidence="manual",
         is_pending=False,

@@ -207,7 +207,10 @@ async def test_sms_and_email_forex_alerts_merge():
     assert status == "merged"          # email outranks provisional sms
     assert txn_id == sms_row.id
     assert sms_row.source == "email"
-    assert sms_row.is_pending is False
+    # The INR amount is still unknown, so the row stays pending/provisional
+    # rather than looking like a confirmed ₹0 transaction.
+    assert sms_row.is_pending is True
+    assert sms_row.confidence == "provisional"
     assert sms_row.observation_count == 2
 
 

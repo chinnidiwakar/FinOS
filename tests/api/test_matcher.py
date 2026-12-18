@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from api.models.holdings import Holding
 from api.models.persons import Person
 from api.models.transactions import Transaction
-from api.services.matcher import Candidate, match_or_insert
+from api.services.matcher import Candidate, _TIER1_CANDIDATE_LIMIT, match_or_insert
 
 pytestmark = pytest.mark.asyncio
 
@@ -531,3 +531,129 @@ async def test_forex_statement_then_email_attaches_tag(db_session, account):
     txn = await db_session.get(Transaction, cid)
     assert txn.amount == Decimal("-945.00")
     assert txn.description_raw.startswith("[USD 11.00] ")
+
+
+# ── Tier-0 date guard (repeating mandate refs) ───────────────────────────────
+
+async def test_tier0_ref_beyond_date_guard_does_not_merge(db_session, account):
+    """A mandate ref repeats monthly; a ref match two months apart is a new
+    installment, not the same event."""
+    person, holding = account
+    await match_or_insert(db_session, _cand(
+        holding, person, source="statement", txn_ref="SIPMANDATE123456",
+        amount=Decimal("-5000.00"), description_raw="Groww SIP Jan",
+        txn_date=date(2026, 1, 5),
+    ))
+    await db_session.commit()
+    _, status = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_ref="SIPMANDATE123456",
+        amount=Decimal("-5000.00"), description_raw="Groww SIP Mar",
+        txn_date=date(2026, 3, 5),
+    ))
+    await db_session.commit()
+    assert status == "inserted"
+    assert await _count(db_session, holding.id) == 2
+
+
+async def test_tier0_ref_within_date_guard_still_merges(db_session, account):
+    """Card posting lag (alert day → statement ~a week later) stays within the
+    guard, so the normal alert→statement merge is unaffected."""
+    person, holding = account
+    sid, _ = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_ref="515430746283",
+        amount=Decimal("-2000.00"), description_raw="UPI/Swiggy",
+        txn_date=date(2026, 4, 1),
+    ))
+    await db_session.commit()
+    cid, status = await match_or_insert(db_session, _cand(
+        holding, person, source="statement", txn_ref="515430746283",
+        amount=Decimal("-2000.00"), description_raw="UPI/P2M/515430746283/Swiggy",
+        txn_date=date(2026, 4, 6),
+    ))
+    await db_session.commit()
+    assert status == "merged"
+    assert cid == sid
+
+
+# ── Tier-1 candidate truncation ─────────────────────────────────────────────
+
+async def test_tier1_full_candidate_page_does_not_merge(db_session, account):
+    """When the candidate query hits its cap, uniqueness can't be proven, so we
+    must not merge even if filtering leaves exactly one candidate."""
+    person, holding = account
+    for i in range(_TIER1_CANDIDATE_LIMIT):
+        await match_or_insert(db_session, _cand(
+            holding, person, source="statement", txn_ref=None,
+            amount=Decimal("-300.00"), description_raw=f"noise {i}",
+        ))
+        await db_session.commit()
+
+    # Only one of the 20 is an alert-side candidate after the sms/email filter,
+    # but the page was full → truncated → refuse.
+    _, status = await match_or_insert(db_session, _cand(
+        holding, person, source="email", txn_ref=None,
+        amount=Decimal("-300.00"), description_raw="card alert",
+    ))
+    await db_session.commit()
+    assert status == "inserted"
+
+
+# ── Forex alert merge quality ───────────────────────────────────────────────
+
+async def test_forex_alert_merge_stays_pending_and_keeps_both_wordings(db_session, account):
+    """SMS↔email forex merge: amount is still unknown in INR, so the row must
+    stay pending/provisional, and both raw wordings must survive."""
+    person, holding = account
+    sms_desc = "[USD 2.00] USD 2.00 spent on YES BANK Card X6109 @CW LABS PVT LTD"
+    sid, s1 = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"), merchant_clean="CW LABS PVT LTD",
+        description_raw=sms_desc,
+    ))
+    await db_session.commit()
+    assert s1 == "inserted"
+
+    email_desc = "[USD 2.00] CW LABS PVT LTD - YES BANK CC ••6109"
+    cid, s2 = await match_or_insert(db_session, _cand(
+        holding, person, source="email", txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"), merchant_clean="CW LABS PVT LTD",
+        description_raw=email_desc,
+    ))
+    await db_session.commit()
+    assert s2 == "merged"
+    assert cid == sid
+
+    txn = await db_session.get(Transaction, cid)
+    assert txn.is_pending is True
+    assert txn.confidence == "provisional"
+    assert email_desc in txn.description_raw
+    assert sms_desc in txn.description_raw
+    assert txn.observation_count == 2
+
+
+async def test_merge_refreshes_hash_without_unique_violation(db_session, account):
+    """The merged row's refreshed hash must not collide with another row's."""
+    person, holding = account
+    # Pre-existing row already holding the hash the merge would compute.
+    stmt_cand = _cand(
+        holding, person, source="statement", txn_ref="533766532521",
+        amount=Decimal("-2000.00"), description_raw="UPI/P2M/533766532521/Swiggy",
+    )
+    sid, _ = await match_or_insert(db_session, stmt_cand)
+    await db_session.commit()
+
+    _, status = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_ref="533766532521",
+        amount=Decimal("-2000.00"), description_raw="UPI/Swiggy",
+    ))
+    await db_session.commit()
+    assert status == "duplicate"
+
+    # A second, later statement for the same event triggers the merge branch;
+    # its hash equals the first statement row's, so it must be skipped safely.
+    _, status2 = await match_or_insert(db_session, stmt_cand)
+    await db_session.commit()
+    assert status2 == "duplicate"
+    txn = await db_session.get(Transaction, sid)
+    assert txn.source_row_hash  # unchanged, no IntegrityError
+

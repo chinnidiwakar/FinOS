@@ -16,7 +16,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.repos.transactions import upsert_transactions
+from api.services.matcher import Candidate, match_or_insert
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,10 @@ async def process_queue(session: AsyncSession, redis: Redis) -> tuple[int, set[U
     """
     Drain the queue. Returns (total_inserted, person_ids_with_new_txns).
     Errors on individual messages are logged and skipped to avoid blocking.
+
+    Statement rows go through the matcher (not a direct insert) so they can
+    confirm a provisional SMS/email alert for the same event instead of
+    creating a parallel statement row.
     """
     total_inserted = 0
     total_skipped = 0
@@ -43,17 +47,26 @@ async def process_queue(session: AsyncSession, redis: Redis) -> tuple[int, set[U
             person_id = UUID(data["person_id"])
             source_file = data.get("source_file", "unknown")
 
-            rows = []
+            inserted = skipped = 0
             for t in data["transactions"]:
-                rows.append(
-                    {
-                        "txn_date": date.fromisoformat(t["txn_date"]),
-                        "amount": Decimal(str(t["amount"])),
-                        "description_raw": t["description_raw"],
-                    }
+                _, status = await match_or_insert(
+                    session,
+                    Candidate(
+                        account_id=holding_id,
+                        person_id=person_id,
+                        txn_date=date.fromisoformat(t["txn_date"]),
+                        amount=Decimal(str(t["amount"])),
+                        description_raw=t["description_raw"],
+                        source="statement",
+                        merchant_clean=t.get("merchant_clean"),
+                        balance=Decimal(str(t["balance"])) if t.get("balance") is not None else None,
+                    ),
                 )
-
-            inserted, skipped = await upsert_transactions(session, holding_id, person_id, rows)
+                if status == "inserted":
+                    inserted += 1
+                else:
+                    skipped += 1
+            await session.commit()
             total_inserted += inserted
             total_skipped += skipped
             if inserted:
@@ -67,6 +80,7 @@ async def process_queue(session: AsyncSession, redis: Redis) -> tuple[int, set[U
             )
 
         except Exception:
+            await session.rollback()
             logger.exception("Failed to process queue item — dropping and continuing")
 
     if total_inserted or total_skipped:
