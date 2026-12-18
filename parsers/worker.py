@@ -24,6 +24,7 @@ from parsers.axis_relationship_statement_pdf import AxisRelationshipStatementPDF
 from parsers.axis_savings import AxisSavingsParser
 from parsers.axis_savings_csv import AxisSavingsCSVParser
 from parsers.base import BaseParser, ParsedTxn
+from parsers.federal_onecard_pdf import FederalOneCardPDFParser
 from parsers.hdfc_cc_csv import HdfcCCCSVParser
 from parsers.hdfc_cc_pdf import HdfcCCPDFParser
 from parsers.hdfc_combined_statement_pdf import HdfcCombinedStatementPDFParser
@@ -35,6 +36,7 @@ from parsers.kotak_savings_pdf import KotakSavingsPDFParser
 from parsers.sbi_card_pdf import SbiCardPDFParser
 from parsers.sbi_savings_pdf import SbiSavingsPDFParser
 from parsers.uco_savings_pdf import UcoBankSavingsPDFParser
+from parsers.yes_bank_card_pdf import YesBankCardPDFParser
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,8 @@ _PARSERS: list[type[BaseParser]] = [
     AxisCCPDFParser,
     HdfcCCPDFParser,
     SbiCardPDFParser,
+    YesBankCardPDFParser,
+    FederalOneCardPDFParser,
     AxisSavingsParser,
     AxisSavingsCSVParser,
     HdfcSavingsTXTParser,
@@ -65,8 +69,6 @@ _PARSERS: list[type[BaseParser]] = [
     HdfcCombinedStatementPDFParser,
     AxisRelationshipStatementPDFParser,
 ]
-
-_SUPPORTED_EXTENSIONS = {".pdf", ".csv"}
 
 
 def _find_parser(file: Path) -> BaseParser | None:

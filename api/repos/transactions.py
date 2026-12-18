@@ -132,17 +132,16 @@ async def upsert_sms_transaction(
         if existing.first():
             return None, "duplicate"
 
-    # Tier 2: fallback dedup — same (account, date, amount, direction)
-    # direction maps: debit = positive amount stored, credit = negative? Check convention.
-    # In FinOS amounts are stored as positive; direction context is in txn_type + category.
-    # So we match on (account_id, txn_date, amount) only when no txn_ref.
+    signed_amount = -parsed.amount if parsed.direction == "debit" else parsed.amount
+
+    # Tier 2: fallback dedup — same (account, date, signed_amount) when no txn_ref.
     if not parsed.txn_ref:
         existing = await session.execute(
             select(Transaction.id)
             .where(
                 Transaction.account_id == account_id,
                 Transaction.txn_date == parsed.txn_date,
-                Transaction.amount == parsed.amount,
+                Transaction.amount == signed_amount,
                 Transaction.source == "sms",
                 Transaction.is_pending.is_(True),
             )
@@ -151,7 +150,6 @@ async def upsert_sms_transaction(
             return None, "duplicate"
 
     # Build source_row_hash for the primary dedup key (still needed for upsert_transactions compat)
-    signed_amount = -parsed.amount if parsed.direction == "debit" else parsed.amount
     source_row_hash = compute_source_row_hash(
         account_id, parsed.txn_date, signed_amount, parsed.description_raw
     )

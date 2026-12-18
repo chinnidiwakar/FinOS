@@ -3,6 +3,7 @@ import hashlib
 import io
 import uuid
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -285,6 +286,27 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
     eff_category = body.category or ("Transfer" if eff_type == TxnType.transfer else None)
     xfer_ref = f"manual_xfer:{uuid.uuid4()}" if counter_holding is not None else None
 
+    # Deterministic for transfers (shared xfer_ref ties both legs to one
+    # entry); for a plain entry the same (account, date, amount, text)
+    # re-posted is the same row, so returning the existing row makes it idempotent.
+    row_hash = (
+        hashlib.sha256(f"manual|{xfer_ref}".encode()).hexdigest()
+        if xfer_ref
+        else hashlib.sha256(
+            f"manual|{holding.id}|{body.txn_date}|{signed}|{body.description.strip()}".encode()
+        ).hexdigest()
+    )
+    if not xfer_ref:
+        existing_res = await db.execute(
+            select(Transaction).where(
+                Transaction.account_id == holding.id,
+                Transaction.source_row_hash == row_hash,
+            )
+        )
+        existing_txn = existing_res.scalar_one_or_none()
+        if existing_txn is not None:
+            return existing_txn
+
     txn = Transaction(
         person_id=person_id,
         account_id=holding.id,
@@ -296,16 +318,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         user_category=eff_category,
         txn_ref=xfer_ref,
         notes=body.notes,
-        # Deterministic for transfers (shared xfer_ref ties both legs to one
-        # entry); for a plain entry the same (account, date, amount, text)
-        # re-posted is the same row, so ON CONFLICT makes it idempotent.
-        source_row_hash=(
-            hashlib.sha256(f"manual|{xfer_ref}".encode()).hexdigest()
-            if xfer_ref
-            else hashlib.sha256(
-                f"manual|{holding.id}|{body.txn_date}|{signed}|{body.description.strip()}".encode()
-            ).hexdigest()
-        ),
+        source_row_hash=row_hash,
         source="manual",
         confidence="manual",
         is_pending=False,

@@ -522,7 +522,7 @@ async def ingest_sms(
             logger.exception("ingest/sms: bill reconciliation failed for txn %s (non-fatal)", txn_id)
         if parsed.available_balance is None:
             try:
-                await adjust_wallet_balance(db, holding, signed, parsed.txn_date)
+                await adjust_wallet_balance(db, holding, signed_amount, parsed.txn_date)
             except Exception:
                 logger.exception("ingest/sms: wallet balance update failed for holding %s (non-fatal)", holding.id)
 
