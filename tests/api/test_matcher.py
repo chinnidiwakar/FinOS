@@ -657,3 +657,68 @@ async def test_merge_refreshes_hash_without_unique_violation(db_session, account
     txn = await db_session.get(Transaction, sid)
     assert txn.source_row_hash  # unchanged, no IntegrityError
 
+
+# ── Forex: typed fields, pending state, statement settlement ─────────────────
+
+async def test_forex_email_alert_is_pending_with_typed_fields(db_session, account):
+    """A forex email alert (amount 0) must be pending/provisional and carry the
+    foreign value in the typed columns - not look like a confirmed ₹0 row."""
+    person, holding = account
+    tid, status = await match_or_insert(db_session, _cand(
+        holding, person, source="email", txn_date=date(2026, 12, 17),
+        amount=Decimal("0.00"), description_raw="[USD 25.00] GOOGLE *PLAY - YES BANK CC ••6109",
+        merchant_clean="GOOGLE *PLAY", fx_currency="USD", fx_amount=Decimal("25.00"),
+    ))
+    await db_session.commit()
+    assert status == "inserted"
+    txn = await db_session.get(Transaction, tid)
+    assert txn.is_pending is True
+    assert txn.confidence == "provisional"
+    assert txn.fx_currency == "USD"
+    assert txn.fx_amount == Decimal("25.00")
+    assert txn.fx_inr_amount is None
+
+
+async def test_forex_statement_settles_inr_and_records_fx_inr(db_session, account):
+    """When the statement row merges in, amount becomes the real INR and
+    fx_inr_amount records it, while the foreign value is preserved."""
+    person, holding = account
+    tid, _ = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", txn_date=date(2026, 12, 5),
+        amount=Decimal("0.00"),
+        description_raw="[USD 1.36] USD 1.36 spent on YES BANK Card X6109 @COMMANDCODE.AI",
+        merchant_clean="COMMANDCODE.AI", fx_currency="USD", fx_amount=Decimal("1.36"),
+    ))
+    await db_session.commit()
+
+    cid, status = await match_or_insert(db_session, _cand(
+        holding, person, source="statement", txn_date=date(2026, 12, 6),
+        amount=Decimal("-118.50"),
+        description_raw="COMMANDCODE.AI SAN FRANCISCO US - Ref No: MT26338",
+    ))
+    await db_session.commit()
+    assert status == "merged"
+    assert cid == tid
+    txn = await db_session.get(Transaction, tid)
+    assert txn.amount == Decimal("-118.50")
+    assert txn.fx_inr_amount == Decimal("-118.50")
+    assert txn.fx_currency == "USD"
+    assert txn.fx_amount == Decimal("1.36")
+    assert txn.is_pending is False
+
+
+async def test_plain_inr_row_has_no_fx_fields(db_session, account):
+    """Ordinary INR transactions are untouched: all fx columns stay NULL."""
+    person, holding = account
+    tid, _ = await match_or_insert(db_session, _cand(
+        holding, person, source="sms", amount=Decimal("-500.00"),
+        description_raw="Rs.500 debited via UPI",
+    ))
+    await db_session.commit()
+    txn = await db_session.get(Transaction, tid)
+    assert txn.fx_currency is None
+    assert txn.fx_amount is None
+    assert txn.fx_inr_amount is None
+    assert txn.amount == Decimal("-500.00")
+
+

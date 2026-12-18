@@ -287,6 +287,8 @@ async def _replay_sms_payload(
             txn_ref=parsed.txn_ref,
             merchant_clean=parsed.merchant,
             txn_time=received_at.time(),
+            fx_currency=parsed.fx_currency,
+            fx_amount=parsed.fx_amount,
         )
         txn_id, status = await match_or_insert(db, candidate)
         await db.commit()
@@ -491,6 +493,8 @@ async def ingest_sms(
         txn_ref=parsed.txn_ref,
         merchant_clean=parsed.merchant,
         txn_time=received_at.time(),
+        fx_currency=parsed.fx_currency,
+        fx_amount=parsed.fx_amount,
     )
     txn_id, status = await match_or_insert(db, candidate)
 

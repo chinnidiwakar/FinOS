@@ -222,6 +222,9 @@ async def get_spend_summary(
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED))
         .where(Transaction.nature.is_(None))
+        # An unsettled forex alert has no INR value yet; counting it would
+        # inflate totals/review counts while contributing 0.
+        .where(or_(Transaction.fx_currency.is_(None), Transaction.fx_inr_amount.isnot(None)))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
     )

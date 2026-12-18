@@ -57,6 +57,10 @@ class ParsedSMS:
     txn_ref:      str | None    # UPI / NEFT / IMPS reference — primary dedup key
     description_raw: str        # original raw SMS (stored verbatim)
     available_balance: Decimal | None = None  # post-txn balance from savings SMS (never set for CC)
+    # Foreign-currency card swipe: the original value. amount is then 0 (unless
+    # the alert itself carried an INR figure), and the statement settles the INR.
+    fx_currency: str | None = None
+    fx_amount: Decimal | None = None
 
 
 def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
@@ -898,6 +902,8 @@ def _parse_yes(raw: str, received_at: datetime) -> ParsedSMS | None:
                 merchant=merchant,
                 txn_ref=extract_reference_value(t),
                 description_raw=desc,
+                fx_currency=ccy if is_forex else None,
+                fx_amount=fx_amt if is_forex else None,
             )
 
     # 2. CC payment received ack —

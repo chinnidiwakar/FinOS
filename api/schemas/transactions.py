@@ -14,6 +14,9 @@ class TransactionRead(BaseModel):
     txn_date: date
     txn_time: time | None
     amount: Decimal
+    fx_currency: str | None
+    fx_amount: Decimal | None
+    fx_inr_amount: Decimal | None
     txn_type: TxnType
     description_raw: str
     merchant_clean: str | None

@@ -92,6 +92,12 @@ class Transaction(Base):
     # time-of-day, when known — only sms/email carry one; statements are date-only
     txn_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    # Foreign-currency card alert: the original value. NULL for ordinary INR
+    # rows. `amount` stays the INR figure (0 until the statement settles it,
+    # at which point fx_inr_amount records the settled value).
+    fx_currency: Mapped[str | None] = mapped_column(String(3))
+    fx_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    fx_inr_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     txn_type: Mapped[TxnType] = mapped_column(
         Enum(TxnType, name="txn_type", create_type=False),  # created in migration
         nullable=False,

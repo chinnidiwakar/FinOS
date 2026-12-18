@@ -367,7 +367,12 @@ async def check_txn_date_sanity(conn, r: Result) -> None:
 
 
 async def check_zero_amounts(conn, r: Result) -> None:
-    count = await _count(conn, "SELECT COUNT(*) FROM transactions WHERE amount = 0")
+    # Pending forex alerts are legitimately 0 until the statement settles the
+    # INR, so only a forex row that is settled yet still 0 is suspicious.
+    count = await _count(conn, """
+        SELECT COUNT(*) FROM transactions
+        WHERE amount = 0 AND (fx_currency IS NULL OR fx_inr_amount IS NOT NULL)
+    """)
     r.check_warn(
         count == 0,
         "No zero-amount transactions",

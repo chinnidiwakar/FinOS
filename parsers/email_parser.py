@@ -61,6 +61,10 @@ class ParsedEmail:
     merchant:      str | None    # merchant name or VPA if available
     txn_ref:       str | None    # UPI/NEFT/IMPS reference — primary dedup key
     description_raw: str         # verbatim cleaned body — never truncate
+    # Foreign-currency card swipe: the original value. amount is then 0 (unless
+    # the alert itself carried an INR figure), and the statement settles the INR.
+    fx_currency: str | None = None
+    fx_amount: Decimal | None = None
 
 
 # ── HTML → plain text ────────────────────────────────────────────────────────
@@ -675,13 +679,11 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
                 description_raw=desc,
             )
 
-    # CC purchase in foreign currency (forex swipe) — same shape as the INR
-    # pattern above but the amount is USD with no INR-converted figure anywhere
-    # in the email (ICICI never sends one separately for this alert type).
-    # Recorded as-is — the USD number is stored directly as `amount` since
-    # there's no conversion rate available to apply — tagged with a "[USD]"
-    # merchant prefix so it reads as foreign-currency, not real INR spend, in
-    # the ledger.
+    # CC purchase in foreign currency (forex swipe) — the amount is USD with no
+    # INR-converted figure anywhere in the email (ICICI never sends one for this
+    # alert type). amount is 0 like the YES forex alerts: the USD figure goes in
+    # fx_currency/fx_amount (it used to be stored as `amount`, which put a
+    # non-INR number into every INR sum), and the statement settles the INR.
     m = re.search(
         r"ICICI\s+Bank\s+Credit\s+Card\s+XX(\d{4})\s+has\s+been\s+used\s+for\s+a\s+transaction\s+of\s+"
         r"USD\s+([\d,]+(?:\.\d+)?)\s+on\s+([A-Za-z]+ \d{1,2},?\s*\d{4})",
@@ -700,10 +702,11 @@ def _parse_icici(body: str, subject: str, received_at: datetime) -> ParsedEmail 
         if amt:
             desc = f"[USD {m.group(2).replace(',', '').strip()}] {raw_merch or 'Forex Spend'} - ICICI CC ••{last4}"
             return ParsedEmail(
-                amount=amt, txn_type=TxnType.standard, direction="debit",
+                amount=Decimal("0.00"), txn_type=TxnType.standard, direction="debit",
                 txn_date=dt, account_last4=last4, account_kind="cc",
                 bank="icici", merchant=merchant, txn_ref=txn_ref,
                 description_raw=desc,
+                fx_currency="USD", fx_amount=amt,
             )
 
     # Standing Instruction — successfully processed (past, real transaction):
@@ -802,6 +805,8 @@ def _parse_yes(body: str, subject: str, received_at: datetime) -> ParsedEmail | 
                 merchant=merchant,
                 txn_ref=txn_ref,
                 description_raw=desc,
+                fx_currency=ccy if is_forex else None,
+                fx_amount=fx_amt if is_forex else None,
             )
 
     # 2. CC payment received —

@@ -135,6 +135,20 @@ class Candidate:
     balance: Decimal | None = None
     # time-of-day, when the source carries one (sms/email) — statements never do
     txn_time: time | None = None
+    # foreign-currency card alert: the original value. amount is then 0 (unless
+    # the alert carried an INR figure) and the statement settles the INR.
+    fx_currency: str | None = None
+    fx_amount: Decimal | None = None
+
+
+def _effective_fx(
+    fx_currency: str | None, fx_amount: Decimal | None, description_raw: str | None
+) -> tuple[str, Decimal] | None:
+    """Typed forex fields, falling back to the "[USD 2.00]" description prefix
+    for rows written before the columns existed."""
+    if fx_currency and fx_amount is not None:
+        return fx_currency, fx_amount
+    return _parse_forex_tag(_extract_forex_tag(description_raw))
 
 
 def _authority(source: str) -> int:
@@ -268,7 +282,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                 "date=%s — not merging (cannot prove uniqueness)",
                 _TIER1_CANDIDATE_LIMIT, c.amount, c.account_id, c.txn_date,
             )
-        c_fx_tier1 = _parse_forex_tag(_extract_forex_tag(c.description_raw))
+        c_fx_tier1 = _effective_fx(c.fx_currency, c.fx_amount, c.description_raw)
         cands = [
             t for t in fetched
             # (b) one side must be SMS or email (the provisional being confirmed)
@@ -277,7 +291,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             and not (c_ref and t.txn_ref and not _ref_match(c_ref, _normalize_ref(t.txn_ref) or t.txn_ref))
             # (d) forex alerts all share amount=0, so a plain amount match is
             # meaningless between them — Tier 1.6 compares currency+amount+merchant.
-            and not (c_fx_tier1 or _parse_forex_tag(_extract_forex_tag(t.description_raw)))
+            and not (c_fx_tier1 or _effective_fx(t.fx_currency, t.fx_amount, t.description_raw))
         ]
         # Exactly one candidate → confident same-event. Multiple → check the exact
         # calendar date before giving up: a recurring same-amount merchant (e.g. a
@@ -354,7 +368,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     # statement arrives. Both carry the same "[USD 2.00]" tag, account and day,
     # so match them directly on (currency, amount, merchant overlap).
     if match is None and c.source in ("sms", "email"):
-        c_fx = _parse_forex_tag(_extract_forex_tag(c.description_raw))
+        c_fx = _effective_fx(c.fx_currency, c.fx_amount, c.description_raw)
         if c_fx and c.amount == Decimal("0.00"):
             lo, hi = c.txn_date - timedelta(days=window), c.txn_date + timedelta(days=window)
             res = await session.execute(
@@ -365,13 +379,12 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                     Transaction.source != c.source,
                     Transaction.txn_date >= lo,
                     Transaction.txn_date <= hi,
-                    Transaction.description_raw.like("[%]%"),
                 ).limit(10)
             )
             c_currency, c_fx_amount = c_fx
             fx_alerts = []
             for t in res.scalars():
-                t_fx = _parse_forex_tag(_extract_forex_tag(t.description_raw))
+                t_fx = _effective_fx(t.fx_currency, t.fx_amount, t.description_raw)
                 if not t_fx or t_fx != (c_currency, c_fx_amount):
                     continue
                 # Merchant overlap guards against two distinct foreign swipes of
@@ -407,6 +420,13 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             match.merchant_clean = c.merchant_clean
         if match.txn_type == TxnType.standard and c.txn_type != TxnType.standard:
             match.txn_type = c.txn_type
+        # Forex metadata: keep whichever side knows the foreign value, and record
+        # the settled INR once a row carrying a real amount merges in.
+        c_fx = _effective_fx(c.fx_currency, c.fx_amount, c.description_raw)
+        if c_fx and not _effective_fx(match.fx_currency, match.fx_amount, match.description_raw):
+            match.fx_currency, match.fx_amount = c_fx
+        if match.fx_currency and c.amount != Decimal("0.00") and match.fx_inr_amount is None:
+            match.fx_inr_amount = c.amount
 
         if incoming_rank > existing_rank:
             # Incoming is more authoritative (e.g. statement upgrading an SMS/email row,
@@ -471,6 +491,11 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
         c.account_id, c.txn_date, c.amount, c.description_raw, c.balance
     )
     txn_id = uuid4()
+    c_fx = _effective_fx(c.fx_currency, c.fx_amount, c.description_raw)
+    # Any forex alert whose INR is not yet known is pending/provisional - sms
+    # and email alike - so it is never shown as a confirmed 0-INR row.
+    is_pending = c.source == "sms" or (c_fx is not None and c.amount == Decimal("0.00"))
+    confidence = "provisional" if (c_fx is not None and c.amount == Decimal("0.00")) else _confidence_for(c.source)
     stmt = (
         pg_insert(Transaction)
         .values(
@@ -480,14 +505,16 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             txn_date=c.txn_date,
             txn_time=c.txn_time,
             amount=c.amount,
+            fx_currency=c_fx[0] if c_fx else None,
+            fx_amount=c_fx[1] if c_fx else None,
             txn_type=c.txn_type,
             description_raw=c.description_raw,
             merchant_clean=c.merchant_clean,
             source_row_hash=source_row_hash,
             source=c.source,
             txn_ref=c_ref,
-            is_pending=(c.source == "sms"),
-            confidence=_confidence_for(c.source),
+            is_pending=is_pending,
+            confidence=confidence,
             observation_count=1,
         )
         .on_conflict_do_nothing(index_elements=["source_row_hash"])
