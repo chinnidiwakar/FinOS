@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import and_, delete as sa_delete, func, select, update as sa_update
+from sqlalchemy import and_, delete as sa_delete, func, or_, select, update as sa_update
 
 from api.core.deps import DB, PersonID
 from api.models.bills import Bill
@@ -29,6 +29,13 @@ router = APIRouter()
 # ledger read as if money arrived twice. The underlying row is untouched (the
 # card's balance still derives from it elsewhere) — this only hides it here.
 _HIDE_CC_PAYMENT_ACK = and_(Transaction.txn_type == TxnType.cc_payment, Transaction.amount > 0)
+
+# Match spend.py's definition so "N transactions need review" and the Review
+# link (/transactions?needs_review=true) never diverge.
+_NEEDS_REVIEW = or_(
+    Transaction.needs_review.is_(True),
+    and_(Transaction.category.is_(None), Transaction.user_category.is_(None)),
+)
 
 # CSV formula injection guard. Descriptions come from bank/SMS text, so a
 # merchant name like "=HYPERLINK(...)" (or a leading +, -, @, tab, CR) would be
@@ -91,7 +98,7 @@ async def get_transactions(
     if categories:
         base = base.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
     if needs_review:
-        base = base.where(Transaction.needs_review.is_(True))
+        base = base.where(_NEEDS_REVIEW)
 
     count_result = await db.execute(select(func.count()).select_from(base.subquery()))
     total = count_result.scalar_one()
@@ -145,7 +152,7 @@ async def export_csv(
     if search:
         q = q.where(_like_contains(search))
     if needs_review:
-        q = q.where(Transaction.needs_review.is_(True))
+        q = q.where(_NEEDS_REVIEW)
     q = q.order_by(Transaction.txn_date.desc())
 
     rows = (await db.execute(q)).all()
