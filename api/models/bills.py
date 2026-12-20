@@ -21,11 +21,11 @@ class Bill(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
-    kind: Mapped[str] = mapped_column(String, nullable=False)        # "cc_statement" | "utility" | "subscription"
+    kind: Mapped[str] = mapped_column(String, nullable=False)        # "cc_statement" | "utility" | "subscription" | "rent" | "other"
     # Finer-grained than kind — kind="utility" alone can't distinguish electricity
     # from gas from Wi-Fi from mobile. "credit_card" | "electricity" | "gas" |
-    # "wifi" | "mobile" | "subscription" | None (older/manual rows predating
-    # this column, or a utility bill from a source that doesn't know its type).
+    # "wifi" | "mobile" | "subscription" | "rent" | "other" | None (older/manual
+    # rows predating this column, or a utility bill from a source that doesn't know its type).
     category: Mapped[str | None] = mapped_column(String)
     biller: Mapped[str] = mapped_column(String, nullable=False)      # "Axis CC Neo", "BESCOM", "Netflix"
     account_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("holdings.id", ondelete="SET NULL"))

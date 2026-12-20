@@ -107,16 +107,37 @@ async def create_bill(body: BillCreate, person_id: PersonID, db: DB):
 
 @router.patch("/{bill_id}", response_model=BillRead)
 async def patch_bill(bill_id: UUID, body: BillPatch, person_id: PersonID, db: DB):
-    if body.status == "paid":
-        bill = await repo.mark_paid(db, person_id, bill_id)
-    elif body.status == "dismissed":
-        bill = await repo.dismiss(db, person_id, bill_id)
-    elif body.status == "open":
-        bill = await repo.reopen(db, person_id, bill_id)
-    else:
-        raise HTTPException(status_code=400, detail="status must be 'paid', 'dismissed', or 'open'")
-    if bill is None:
-        raise HTTPException(status_code=404, detail="Bill not found")
+    if body.status is None and body.kind is None and body.category is None:
+        raise HTTPException(status_code=400, detail="Provide status, kind, or category to update")
+
+    bill = None
+    if body.status is not None:
+        if body.status == "paid":
+            bill = await repo.mark_paid(db, person_id, bill_id)
+        elif body.status == "dismissed":
+            bill = await repo.dismiss(db, person_id, bill_id)
+        elif body.status == "open":
+            bill = await repo.reopen(db, person_id, bill_id)
+        else:
+            raise HTTPException(status_code=400, detail="status must be 'paid', 'dismissed', or 'open'")
+        if bill is None:
+            raise HTTPException(status_code=404, detail="Bill not found")
+
+    if body.kind is not None or body.category is not None:
+        if bill is None:
+            from sqlalchemy import select
+            from api.models.bills import Bill
+            res = await db.execute(
+                select(Bill).where(Bill.id == bill_id, Bill.person_id == person_id)
+            )
+            bill = res.scalar_one_or_none()
+        if bill is None:
+            raise HTTPException(status_code=404, detail="Bill not found")
+        if body.kind is not None:
+            bill.kind = body.kind
+        if body.category is not None:
+            bill.category = body.category
+
     await db.commit()
     # updated_at has onupdate=func.now() — its server-computed value gets
     # marked expired by the UPDATE this just committed, and a plain sync

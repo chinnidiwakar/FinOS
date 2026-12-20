@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 class BillRead(BaseModel):
     id: UUID
-    kind: str                       # "cc_statement" | "utility" | "subscription"
-    category: str | None = None     # "credit_card" | "electricity" | "gas" | "wifi" | "mobile" | "subscription" | None
+    kind: str                       # "cc_statement" | "utility" | "subscription" | "rent" | "other"
+    category: str | None = None     # "credit_card" | "electricity" | "gas" | "wifi" | "mobile" | "subscription" | "rent" | "other" | None
     biller: str
     account_id: UUID | None = None
     amount_due: Decimal
@@ -53,7 +53,9 @@ class BillCreate(BaseModel):
 
 
 class BillPatch(BaseModel):
-    status: str                     # "paid" | "dismissed" | "open"
+    status: str | None = None       # "paid" | "dismissed" | "open"
+    kind: str | None = None         # "cc_statement" | "utility" | "subscription" | "rent" | "other"
+    category: str | None = None     # "credit_card" | "electricity" | "gas" | "wifi" | "mobile" | "subscription" | "rent" | "other"
 
 
 class BillDigestRead(BaseModel):
