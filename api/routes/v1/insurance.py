@@ -274,6 +274,110 @@ async def download_policy_document(doc_id: UUID, person_id: PersonID, db: DB):
     )
 
 
+@router.post("/parse-preview")
+async def parse_insurance_preview(
+    person_id: PersonID,
+    file: UploadFile = File(...),
+) -> dict:
+    """Parse a health insurance policy schedule PDF without creating a policy."""
+    import tempfile
+    from pathlib import Path
+    from parsers.insurance_pdf import parse_insurance_policy_pdf
+
+    filename = file.filename or "policy.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Only PDF files are supported for parsing")
+    content = await file.read(doc_service.MAX_DOCUMENT_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(content) > doc_service.MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 20 MB limit")
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+    try:
+        parsed = parse_insurance_policy_pdf(tmp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if parsed is None:
+        raise HTTPException(status_code=422, detail="Could not recognize this insurance policy PDF format")
+    return parsed.to_dict()
+
+
+@router.post("/policies/{policy_id}/documents/{doc_id}/verify")
+async def verify_policy_with_document(
+    policy_id: UUID,
+    doc_id: UUID,
+    person_id: PersonID,
+    db: DB,
+) -> dict:
+    """Parse an uploaded policy PDF and compare extracted fields against the policy record."""
+    from decimal import Decimal
+    from parsers.insurance_pdf import parse_insurance_policy_pdf
+
+    policy = await _require_policy(db, person_id, policy_id)
+    found = await doc_service.get_document_for_person(db, person_id, doc_id)
+    if found is None or found[1].id != policy.id:
+        raise HTTPException(status_code=404, detail="Document not found for this policy")
+    doc, _ = found
+    path = doc_service.resolve_private_document_path(doc.storage_reference)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Document file missing from storage")
+
+    parsed = parse_insurance_policy_pdf(path)
+    if parsed is None:
+        raise HTTPException(status_code=422, detail="Could not recognize this insurance policy PDF format")
+
+    extracted = parsed.to_dict()
+    compare_fields = (
+        "policy_number",
+        "policy_name",
+        "policy_type",
+        "policy_owner",
+        "sum_assured",
+        "premium_amount",
+        "premium_frequency",
+        "commencement_date",
+        "expiry_date",
+    )
+    matches: list[dict] = []
+    conflicts: list[dict] = []
+    missing_on_policy: list[dict] = []
+
+    def _norm(field_name: str, val: object) -> str | None:
+        if val is None or str(val).strip() == "":
+            return None
+        s = str(val).strip()
+        if field_name in ("sum_assured", "premium_amount"):
+            try:
+                return str(Decimal(s.replace(",", "")).quantize(Decimal("0.01")))
+            except Exception:
+                return s
+        return s.lower()
+
+    for f in compare_fields:
+        doc_val = extracted.get(f)
+        if doc_val is None or str(doc_val).strip() == "":
+            continue
+        pol_raw = getattr(policy, f, None)
+        pol_norm = _norm(f, pol_raw)
+        doc_norm = _norm(f, doc_val)
+        if pol_norm is None:
+            missing_on_policy.append({"field": f, "doc_value": str(doc_val)})
+        elif pol_norm == doc_norm:
+            matches.append({"field": f, "policy_value": str(pol_raw), "doc_value": str(doc_val)})
+        else:
+            conflicts.append({"field": f, "policy_value": str(pol_raw), "doc_value": str(doc_val)})
+
+    return {
+        "extracted": extracted,
+        "matches": matches,
+        "conflicts": conflicts,
+        "missing_on_policy": missing_on_policy,
+    }
+
+
 @router.post("/policies/{policy_id}/documents/{doc_id}/attest", response_model=list[PolicyVerificationEventRead])
 async def attest_policy_with_document(
     policy_id: UUID,
