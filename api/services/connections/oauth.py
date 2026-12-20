@@ -20,6 +20,61 @@ from api.services.connections.providers import Provider
 
 logger = logging.getLogger(__name__)
 
+_PERMANENT_AUTH_MARKERS = (
+    "invalid_grant",
+    "invalid_client",
+    "unauthorized_client",
+    "expired or revoked",
+    "token has been revoked",
+)
+
+_TRANSIENT_CLASS_NAMES = (
+    "ServerNotFoundError",
+    "TransportError",
+    "ConnectError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "TemporaryFailure",
+)
+
+_TRANSIENT_MSG_MARKERS = (
+    "unable to find the server",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "nodename nor servname",
+    "network is unreachable",
+    "connection reset",
+    "connection refused",
+    "timed out",
+    "timeout",
+    "dns",
+)
+
+
+def is_transient_network_error(exc: BaseException) -> bool:
+    """
+    Return True when an exception looks like a temporary DNS/network/timeout
+    failure rather than a permanent OAuth token revocation (invalid_grant).
+
+    Callers should keep the connection `active` on transient failures so the
+    next scheduled sync retries automatically instead of forcing reconnect.
+    """
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen and len(seen) < 6:
+        seen.add(id(cur))
+        msg = str(cur).lower()
+        if any(m in msg for m in _PERMANENT_AUTH_MARKERS):
+            return False
+        if isinstance(cur, (OSError, TimeoutError, ConnectionError, httpx.TransportError)):
+            return True
+        if type(cur).__name__ in _TRANSIENT_CLASS_NAMES:
+            return True
+        if any(m in msg for m in _TRANSIENT_MSG_MARKERS):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
 
 def _generate_pkce_pair() -> tuple[str, str]:
     """RFC 7636 S256: (code_verifier, code_challenge)."""

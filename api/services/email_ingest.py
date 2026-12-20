@@ -631,6 +631,35 @@ async def _process_statement_attachment(
             if aid is not None
         ]
 
+    if not candidate_account_ids and last4 is None and bank == "yes" and filename.lower().endswith(".pdf"):
+        # YES BANK emails omit the card last4 even when a person holds multiple
+        # YES BANK cards (e.g. Uni + Uni RuPay). Unlock page 1 with DOB and read
+        # the masked card number directly from the PDF to route accurately.
+        import tempfile
+        from pathlib import Path
+        from parsers.yes_bank_card_pdf import extract_card_last4
+
+        dob_yes = await get_dob(db, person_id)
+        person_yes = await db.get(Person, person_id)
+        yes_pws = _candidate_passwords("yes", person_yes.name if person_yes else "", dob_yes, None, None)
+        if yes_pws:
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                tmp.write(content)
+                tmp_path = Path(tmp.name)
+            try:
+                pdf_last4 = extract_card_last4(tmp_path, yes_pws)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+            if pdf_last4:
+                resolved = await resolve_account(
+                    db, pdf_last4, "cc",
+                    person_id=person_id,
+                    institution=_BANK_INSTITUTION_HINTS.get(bank),
+                )
+                if resolved is not None:
+                    last4 = pdf_last4
+                    candidate_account_ids = [resolved]
+
     if not candidate_account_ids:
         logger.info(
             "email_ingest: unresolved account last4=%s bank=%s subject=%r msg=%s",
@@ -1215,6 +1244,7 @@ async def run_email_ingest_job() -> None:
     from api.core.database import AsyncSessionLocal
     from api.repos.connections import list_active_by_provider, set_status
     from api.services.categorization import run_categorization
+    from api.services.connections.oauth import is_transient_network_error
 
     person_ids_with_new: set = set()
 
@@ -1239,7 +1269,14 @@ async def run_email_ingest_job() -> None:
                         person_ids_with_new.add(conn.person_id)
             except Exception as e:  # noqa: BLE001 — isolate one bad connection
                 logger.exception("email_ingest: connection %s failed", conn.id)
-                await set_status(db, conn, status="error", last_error=str(e)[:500])
+                if is_transient_network_error(e):
+                    logger.warning(
+                        "email_ingest: transient network error for connection %s — keeping active for retry",
+                        conn.id,
+                    )
+                    await set_status(db, conn, status="active", last_error=str(e)[:500])
+                else:
+                    await set_status(db, conn, status="error", last_error=str(e)[:500])
 
     if person_ids_with_new:
         async with AsyncSessionLocal() as db:

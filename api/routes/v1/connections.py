@@ -289,5 +289,8 @@ async def sync_now(connection_id: UUID, person_id: PersonID, db: DB):
         return {"ok": True, "counts": counts}
     except Exception as e:  # noqa: BLE001
         logger.exception("connections: manual sync failed for %s", connection_id)
-        await repo.set_status(db, conn, status="error", last_error=str(e)[:500])
+        if oauth.is_transient_network_error(e):
+            await repo.set_status(db, conn, status="active", last_error=str(e)[:500])
+        else:
+            await repo.set_status(db, conn, status="error", last_error=str(e)[:500])
         raise HTTPException(status_code=502, detail="Sync failed") from e

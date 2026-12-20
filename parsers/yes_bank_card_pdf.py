@@ -39,6 +39,28 @@ _CARD_MASK_RE = re.compile(r"Statement for YES BANK Card Number\s+\d{4}[X*]+(\d{
 _PAYMENT_KEYWORDS = ("payment received", "bbps", "neft", "imps")
 
 
+def extract_card_last4(file: Path, passwords: list[str] | None = None) -> str | None:
+    """
+    Unlock a YES BANK credit card statement PDF and extract the masked card's
+    last 4 digits from Page 1. Used by email ingest to disambiguate when a
+    person holds multiple YES BANK cards and the email subject omits last4.
+    """
+    if file.suffix.lower() != ".pdf":
+        return None
+    attempts: list[str] = list(passwords) if passwords else [""]
+    for pw in attempts:
+        try:
+            with pdfplumber.open(file, password=pw or "") as pdf:
+                if not pdf.pages:
+                    return None
+                p0 = pdf.pages[0].extract_text() or ""
+            m = _CARD_MASK_RE.search(p0)
+            return m.group(1) if m else None
+        except Exception:
+            continue
+    return None
+
+
 def _parse_date(s: str) -> date | None:
     try:
         return datetime.strptime(s.strip(), "%d/%m/%Y").date()
