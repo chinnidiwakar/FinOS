@@ -405,6 +405,15 @@ async def _process_txn_alert(
             # Single-row scope — see the matching comment in ingest.py's SMS
             # path. This runs once per email too, so the cost was the same.
             await apply_rules_to_txn(db, txn_id, holding.person_id)
+            if parsed.merchant == "Amazon Pay Cashback":
+                await db.execute(
+                    text(
+                        "UPDATE transactions SET category = 'Cashback' "
+                        "WHERE id = :tid AND user_category IS NULL"
+                    ),
+                    {"tid": str(txn_id)},
+                )
+                await db.commit()
         except Exception:
             logger.exception("email_ingest: categorization failed for txn %s", txn_id)
         try:

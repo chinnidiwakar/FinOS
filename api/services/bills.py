@@ -218,7 +218,7 @@ def _fits_sibling_better(
     )
 
 
-_PERIOD_DATE_FMTS = ("%d %b %y", "%d %b %Y", "%d %b, %Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d")
+_PERIOD_DATE_FMTS = ("%d %b %y", "%d %b %Y", "%d %b, %Y", "%B %d, %Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d")
 
 
 def _statement_period_end(period: str | None) -> date | None:

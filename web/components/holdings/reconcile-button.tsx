@@ -24,7 +24,8 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
     setResult(null);
     setProgress(null);
     try {
-      const agg: ReconcileResult = {
+      const details = new Set<string>();
+      const agg: ReconcileResult & { error_details?: string[] } = {
         recovered: 0,
         still_skipped: 0,
         errors: 0,
@@ -32,6 +33,7 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
         sms_recovered: 0,
         sms_still_skipped: 0,
         sms_errors: 0,
+        error_details: [],
       };
       let offset = 0;
       let hasMore = true;
@@ -46,6 +48,10 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
           agg.sms_errors = res.sms_errors ?? 0;
         }
         agg.remaining = res.remaining;
+        for (const d of (res as { error_details?: string[] }).error_details ?? []) {
+          if (details.size < 5) details.add(d);
+        }
+        agg.error_details = Array.from(details);
         setProgress({ ...agg });
         // Advance by every row the batch processed. Counting only
         // still_skipped+errors under-advanced past recovered rows and could
@@ -73,10 +79,19 @@ export function ReconcileButton({ label = "Reconcile", days }: { label?: string;
           : label}
       </Button>
       {result && (
-        <p className="text-xs text-muted-foreground">
-          Recovered {result.recovered} ({result.sms_recovered} SMS), still skipped {result.still_skipped}
-          {result.errors > 0 ? `, ${result.errors} error${result.errors === 1 ? "" : "s"}` : ""}
-        </p>
+        <div className="flex flex-col items-end gap-0.5 text-right">
+          <p className="text-xs text-muted-foreground">
+            Recovered {result.recovered} ({result.sms_recovered} SMS), still skipped {result.still_skipped}
+            {result.errors > 0 ? `, ${result.errors} error${result.errors === 1 ? "" : "s"}` : ""}
+          </p>
+          {result.errors > 0 && Array.isArray((result as { error_details?: string[] }).error_details) && (
+            <ul className="text-[11px] text-destructive space-y-0.5 max-w-md">
+              {(result as { error_details?: string[] }).error_details!.map((d, i) => (
+                <li key={i} className="truncate" title={d}>{d}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>

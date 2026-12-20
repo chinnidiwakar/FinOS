@@ -963,7 +963,7 @@ def _parse_amazonpay(body: str, subject: str, received_at: datetime) -> ParsedEm
             return None
         return ParsedEmail(
             amount=amt,
-            txn_type=TxnType.refund,
+            txn_type=TxnType.standard,
             direction="credit",
             txn_date=received_at.date(),
             account_last4="",

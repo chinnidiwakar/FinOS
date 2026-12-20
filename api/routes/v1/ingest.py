@@ -852,6 +852,7 @@ class ReconcileResponse(BaseModel):
     sms_recovered: int = 0
     sms_still_skipped: int = 0
     sms_errors: int = 0
+    error_details: list[str] = []
 
 
 async def _reconcile_sms(
@@ -967,14 +968,32 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             + counts.get("bill_created", 0)
             + counts.get("reconciled", 0)
         )
+        total_errors = counts.get("error", 0) + counts.get("unresolved_account", 0) + sms_errors
+        error_details: list[str] = []
+        if total_errors > 0:
+            err_rows = (await db.execute(
+                text("""
+                    SELECT status, sender, subject, error
+                    FROM email_messages
+                    WHERE person_id = :pid AND status IN ('error', 'unresolved_account')
+                    ORDER BY received_at DESC
+                    LIMIT 5
+                """),
+                {"pid": str(person_id)},
+            )).mappings().all()
+            for er in err_rows:
+                detail = (er["error"] or er["subject"] or er["sender"] or "unknown").strip()
+                error_details.append(f"[{er['status']}] {er['sender'] or 'unknown'}: {detail[:180]}")
+
         return ReconcileResponse(
             recovered=email_recovered + sms_recovered,
             still_skipped=counts.get("skipped", 0) + sms_still_skipped,
-            errors=counts.get("error", 0) + counts.get("unresolved_account", 0) + sms_errors,
+            errors=total_errors,
             remaining=remaining,
             sms_recovered=sms_recovered,
             sms_still_skipped=sms_still_skipped,
             sms_errors=sms_errors,
+            error_details=error_details,
         )
     except HTTPException:
         raise

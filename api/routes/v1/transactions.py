@@ -196,6 +196,12 @@ async def update_category(txn_id: UUID, body: CategoryUpdate, db: DB, person_id:
     # txn to a real spend category, so it stops being excluded from analytics.
     txn.txn_type = resolve_txn_type(body.user_category, txn.txn_type)
     await db.commit()
+    if txn.txn_type == TxnType.cc_payment:
+        from api.services.bills import reconcile_bills
+        try:
+            await reconcile_bills(db, person_id)
+        except Exception:
+            pass
     await db.refresh(txn)
     return txn
 
