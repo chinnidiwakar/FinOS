@@ -16,6 +16,15 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pdfplumber
+from pdfplumber.utils.exceptions import PdfminerException
+
+
+class PDFPasswordRequiredError(Exception):
+    """Raised when a policy PDF is encrypted and no valid password was supplied."""
+
+
+class PDFScannedError(Exception):
+    """Raised when a policy PDF is unencrypted but contains no extractable text."""
 
 
 @dataclass
@@ -231,18 +240,226 @@ def _parse_hdfc_ergo(pages_text: list[str]) -> ParsedInsurancePolicy:
     return p
 
 
-def parse_insurance_policy_pdf(file: Path) -> ParsedInsurancePolicy | None:
+_LIC_MODE_MAP = {
+    "yly": "yearly",
+    "yearly": "yearly",
+    "annual": "yearly",
+    "hly": "half_yearly",
+    "half-yearly": "half_yearly",
+    "half yearly": "half_yearly",
+    "qly": "quarterly",
+    "quarterly": "quarterly",
+    "mly": "monthly",
+    "monthly": "monthly",
+    "nach": "monthly",
+    "single": "single",
+    "sgl": "single",
+}
+
+_LIC_PLAN_NAMES = {
+    "845": "Jeevan Umang",
+    "945": "Jeevan Umang",
+    "894": "Jeevan Utsav",
+    "871": "Jeevan Utsav",
+    "914": "New Endowment Plan",
+    "915": "New Jeevan Anand",
+    "933": "Jeevan Lakshya",
+    "936": "Jeevan Labh",
+    "854": "Tech Term",
+    "855": "Jeevan Amar",
+}
+
+
+def _parse_lic_mmyy(mmyy: str | None, doc_iso: str | None) -> str | None:
+    """Convert LIC 'MM/YY' (e.g. '10/21') into an ISO date using D.O.C.'s day."""
+    if not mmyy:
+        return None
+    m = re.match(r"^\s*(\d{2})/(\d{2,4})\s*$", mmyy)
+    if not m:
+        return None
+    month = int(m.group(1))
+    yr = int(m.group(2))
+    year = 2000 + yr if yr < 100 else yr
+    day = 1
+    if doc_iso:
+        try:
+            day = date.fromisoformat(doc_iso).day
+        except ValueError:
+            day = 1
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return date(year, month, 1).isoformat()
+
+
+def _parse_lic_renewal_receipt(pages_text: list[str]) -> ParsedInsurancePolicy:
+    full = "\n".join(pages_text)
+    p = ParsedInsurancePolicy(
+        provider="LIC of India",
+        policy_category="life",
+        policy_type="endowment",
+        premium_frequency="yearly",
+    )
+
+    # Receipt / payment date: "Date ( Time ): 18/10/2020 ( 20:20:09 )"
+    m = re.search(r"Date\s*\(\s*Time\s*\)\s*:?\s*(\d{2}/\d{2}/\d{4})", full, re.I)
+    if m:
+        p.issuance_date = _parse_dmy(m.group(1))
+
+    # Policyholder name: "Smt./Ms./Shri : <Name>"
+    m = re.search(r"Smt\.?\s*/\s*Ms\.?\s*/\s*Shri\s*:?\s*([^\r\n]+)", full, re.I)
+    if m:
+        p.policy_owner = _title_name(m.group(1))
+
+    # Row 1: Policy No | Plan / Term | Inst. Premium | No Of Inst | Total Premium | CGST | Branch
+    m1 = re.search(
+        r"(?m)^\s*(\d{8,12})\s+(\d{3})\s*/\s*(\d{1,3})\s+([\d,]+\.\d{2})\s+\d+\s+([\d,]+\.\d{2})",
+        full,
+    )
+    if m1:
+        p.policy_number = m1.group(1)
+        plan_code, term = m1.group(2), m1.group(3)
+        plan_title = _LIC_PLAN_NAMES.get(plan_code)
+        p.policy_name = f"LIC {plan_title} (Plan {plan_code}/{term})" if plan_title else f"LIC Plan {plan_code}/{term}"
+        p.net_premium = _clean_num(m1.group(4))
+        p.premium_amount = _clean_num(m1.group(5))
+
+    # Row 2: <Name> | D.O.C. | Mode | Due From | Late Fee | SGST | Next Due
+    m2 = re.search(
+        r"(?m)^(?P<name>[A-Za-z][A-Za-z\s.]{1,50}?)\s+(?P<doc>\d{2}/\d{2}/\d{4})\s+(?P<mode>YLY|HLY|QLY|MLY|NACH|SINGLE|SGL)\s+\d{2}/\d{2}\s+[\d,]+\.\d{2}\s+[\d,]+\.\d{2}\s+(?P<next>\d{2}/\d{2})",
+        full,
+        re.I,
+    )
+    if m2:
+        if not p.policy_owner:
+            p.policy_owner = _title_name(m2.group("name"))
+        p.commencement_date = _parse_dmy(m2.group("doc"))
+        p.premium_frequency = _LIC_MODE_MAP.get(m2.group("mode").lower(), "yearly")
+        p.next_premium_date = _parse_lic_mmyy(m2.group("next"), p.commencement_date)
+
+    # Row 3: Revival | Agency Code | Sum Assured | Due To | CD Charges | Total Amt | Reg No
+    m3 = re.search(
+        r"(?m)^(?:Yes|No)\s+\S+\s+([\d,]+(?:\.\d+)?)\s+\d{2}/\d{2}\s+[\d,]+\.\d{2}\s+([\d,]+\.\d{2})",
+        full,
+        re.I,
+    )
+    if m3:
+        p.sum_assured = _clean_num(m3.group(1))
+        p.premium_amount = _clean_num(m3.group(2))
+
+    # Fallback Total Paid line: "Received with thanks ... 1,48,670.48"
+    if not p.premium_amount:
+        m = re.search(r"Received\s+with\s+thanks[^\d]{0,12}([\d,]+\.\d{2})", full, re.I)
+        if m:
+            p.premium_amount = _clean_num(m.group(1))
+
+    if p.policy_owner:
+        p.members.append(
+            ParsedPolicyMember(
+                person_name=p.policy_owner,
+                relationship="self",
+                individual_sum_insured=p.sum_assured,
+            )
+        )
+    return p
+
+
+def _parse_lic_policy_schedule(pages_text: list[str]) -> ParsedInsurancePolicy:
+    full = "\n".join(pages_text)
+    p = ParsedInsurancePolicy(
+        provider="LIC of India",
+        policy_category="life",
+        policy_type="endowment",
+        premium_frequency="yearly",
+    )
+
+    m = re.search(r"Policy\s+No\.?\s*:?\s*(\d{8,12})", full, re.I)
+    if m:
+        p.policy_number = m.group(1)
+
+    m = re.search(r"(?:Plan|Table)\s*(?:No\.?|&|/)?\s*:?\s*(\d{3})(?:\s*[-/]\s*(\d{1,3}))?", full, re.I)
+    if m:
+        code = m.group(1)
+        term = m.group(2)
+        plan_title = _LIC_PLAN_NAMES.get(code)
+        suffix = f"{code}/{term}" if term else code
+        p.policy_name = f"LIC {plan_title} (Plan {suffix})" if plan_title else f"LIC Plan {suffix}"
+
+    m = re.search(r"Date\s+of\s+Commencement(?:\s+of\s+(?:Policy|Risk))?\s*:?\s*(\d{2}/\d{2}/\d{4})", full, re.I)
+    if m:
+        p.commencement_date = _parse_dmy(m.group(1))
+
+    m = re.search(r"Date\s+of\s+Maturity\s*:?\s*(\d{2}/\d{2}/\d{4})", full, re.I)
+    if m:
+        p.expiry_date = _parse_dmy(m.group(1))
+
+    m = re.search(r"(?:Basic\s+)?Sum\s+Assured[^\d]{0,20}([\d,]+(?:\.\d+)?)", full, re.I)
+    if m:
+        p.sum_assured = _clean_num(m.group(1))
+
+    m = re.search(r"(?:Install?ment|Instalment)\s+Premium[^\d]{0,20}([\d,]+(?:\.\d+)?)", full, re.I)
+    if m:
+        p.premium_amount = _clean_num(m.group(1))
+
+    m = re.search(r"Mode\s+of\s+Payment\s*:?\s*(Yearly|Half[- ]?Yearly|Quarterly|Monthly|YLY|HLY|QLY|MLY|Single)", full, re.I)
+    if m:
+        p.premium_frequency = _LIC_MODE_MAP.get(m.group(1).lower().replace("  ", " "), "yearly")
+
+    m = re.search(r"Name\s+of\s+(?:the\s+)?(?:Policy\s*Holder|Life\s+Assured)\s*:?\s*([^\r\n]+)", full, re.I)
+    if m:
+        p.policy_owner = _title_name(m.group(1))
+
+    m = re.search(r"Name\s+of\s+(?:the\s+)?Nominee\s*:?\s*([^\r\n]+)", full, re.I)
+    if m:
+        p.nominee_name = _title_name(m.group(1))
+
+    if p.policy_owner:
+        p.members.append(
+            ParsedPolicyMember(
+                person_name=p.policy_owner,
+                relationship="self",
+                individual_sum_insured=p.sum_assured,
+            )
+        )
+    return p
+
+
+def parse_insurance_policy_pdf(
+    file: Path,
+    password: str | None = None,
+) -> ParsedInsurancePolicy | None:
     """
-    Parse an Indian health insurance policy schedule PDF.
+    Parse an Indian health or life insurance policy / receipt PDF.
+    Raises PDFPasswordRequiredError for encrypted PDFs when no valid password is supplied.
+    Raises PDFScannedError for unencrypted PDFs that contain no extractable text.
     Returns ParsedInsurancePolicy if recognized, or None otherwise.
     """
     if file.suffix.lower() != ".pdf" or not file.exists():
         return None
-    with pdfplumber.open(file) as pdf:
-        if not pdf.pages:
-            return None
-        pages_text = [page.extract_text() or "" for page in pdf.pages[:4]]
+    try:
+        with pdfplumber.open(file, password=password or "") as pdf:
+            if not pdf.pages:
+                return None
+            pages_text = [page.extract_text() or "" for page in pdf.pages[:4]]
+    except PdfminerException as exc:
+        err_name = type(exc.args[0]).__name__ if exc.args else ""
+        if "Password" in err_name or "PDFPasswordIncorrect" in str(exc):
+            raise PDFPasswordRequiredError(
+                "This PDF is password-protected or the supplied password was incorrect."
+            ) from exc
+        raise PDFPasswordRequiredError(
+            "Could not open this PDF — it may be password-protected."
+        ) from exc
+
     joined = "\n".join(pages_text).lower()
+    if len(joined.strip()) < 20:
+        raise PDFScannedError(
+            "This PDF appears to be scanned/image-only and contains no extractable text."
+        )
     if "hdfc ergo" in joined and ("optima" in joined or "policy schedule" in joined or "sum insured" in joined):
         return _parse_hdfc_ergo(pages_text)
+    if "lic of india" in joined or "life insurance corporation" in joined:
+        if "renewal premium receipt" in joined:
+            return _parse_lic_renewal_receipt(pages_text)
+        return _parse_lic_policy_schedule(pages_text)
     return None

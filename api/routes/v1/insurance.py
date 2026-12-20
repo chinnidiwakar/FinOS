@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from api.core.deps import DB, PersonID
@@ -278,11 +278,16 @@ async def download_policy_document(doc_id: UUID, person_id: PersonID, db: DB):
 async def parse_insurance_preview(
     person_id: PersonID,
     file: UploadFile = File(...),
+    password: str | None = Form(None),
 ) -> dict:
-    """Parse a health insurance policy schedule PDF without creating a policy."""
+    """Parse an insurance policy schedule or receipt PDF without creating a policy."""
     import tempfile
     from pathlib import Path
-    from parsers.insurance_pdf import parse_insurance_policy_pdf
+    from parsers.insurance_pdf import (
+        PDFPasswordRequiredError,
+        PDFScannedError,
+        parse_insurance_policy_pdf,
+    )
 
     filename = file.filename or "policy.pdf"
     if not filename.lower().endswith(".pdf"):
@@ -297,7 +302,11 @@ async def parse_insurance_preview(
         tmp.write(content)
         tmp_path = Path(tmp.name)
     try:
-        parsed = parse_insurance_policy_pdf(tmp_path)
+        parsed = parse_insurance_policy_pdf(tmp_path, password=password or None)
+    except PDFPasswordRequiredError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except PDFScannedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
     if parsed is None:
@@ -311,10 +320,15 @@ async def verify_policy_with_document(
     doc_id: UUID,
     person_id: PersonID,
     db: DB,
+    password: str | None = Body(None, embed=True),
 ) -> dict:
     """Parse an uploaded policy PDF and compare extracted fields against the policy record."""
     from decimal import Decimal
-    from parsers.insurance_pdf import parse_insurance_policy_pdf
+    from parsers.insurance_pdf import (
+        PDFPasswordRequiredError,
+        PDFScannedError,
+        parse_insurance_policy_pdf,
+    )
 
     policy = await _require_policy(db, person_id, policy_id)
     found = await doc_service.get_document_for_person(db, person_id, doc_id)
@@ -325,7 +339,12 @@ async def verify_policy_with_document(
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Document file missing from storage")
 
-    parsed = parse_insurance_policy_pdf(path)
+    try:
+        parsed = parse_insurance_policy_pdf(path, password=password or None)
+    except PDFPasswordRequiredError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except PDFScannedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if parsed is None:
         raise HTTPException(status_code=422, detail="Could not recognize this insurance policy PDF format")
 
