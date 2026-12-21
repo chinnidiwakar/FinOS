@@ -307,6 +307,11 @@ async def parse_insurance_preview(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PDFScannedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not read this PDF: {exc}",
+        ) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
     if parsed is None:
@@ -345,6 +350,11 @@ async def verify_policy_with_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PDFScannedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not read this PDF: {exc}",
+        ) from exc
     if parsed is None:
         raise HTTPException(status_code=422, detail="Could not recognize this insurance policy PDF format")
 
