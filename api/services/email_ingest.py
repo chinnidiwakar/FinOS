@@ -1055,6 +1055,17 @@ async def _reconcile_message_inner(
     pid = str(person_id)
     try:
         raw = await gmail_client.get_raw(msg_id)
+    except GmailMessageNotFound:
+        await _record(db, msg_id, person_id, "skipped", error="message deleted in Gmail")
+        await record_event(
+            db,
+            channel="email",
+            status="skipped",
+            person_id=person_id,
+            external_id=msg_id,
+            error="message deleted in Gmail",
+        )
+        return "skipped"
     except Exception:
         logger.warning("reconcile: could not fetch %s", msg_id)
         return "error"
