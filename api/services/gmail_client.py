@@ -32,6 +32,10 @@ PROCESSED_LABEL = "finos/ok"
 ERROR_LABEL = "finos/fail"
 
 
+class GmailMessageNotFound(Exception):
+    """Raised when Gmail reports a message no longer exists (HTTP 404)."""
+
+
 class GmailClient:
     """
     Thin Gmail API wrapper.  Construct once and reuse for the lifetime of an
@@ -105,6 +109,9 @@ class GmailClient:
             raw_b64 = resp.get("raw", "")
             return base64.urlsafe_b64decode(raw_b64 + "==")  # pad if needed
         except HttpError as e:
+            if getattr(e, "resp", None) is not None and e.resp.status == 404:
+                logger.info("gmail: get_raw(%s) returned 404 (deleted in Gmail)", msg_id)
+                raise GmailMessageNotFound(msg_id) from e
             logger.error("gmail: get_raw(%s) failed: %s", msg_id, e)
             return None
 

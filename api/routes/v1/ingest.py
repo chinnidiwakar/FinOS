@@ -927,6 +927,10 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             sms_recovered, sms_still_skipped, sms_errors = await _reconcile_sms(
                 db, person_id, last4=body.last4, days=body.days,
             )
+            try:
+                await reconcile_bills(db, person_id)
+            except Exception:
+                logger.exception("ingest/reconcile: bill reconciliation failed for person %s", person_id)
 
         conns = [c for c in await connections_repo.list_for_person(db, person_id)
                  if c.provider == "google" and c.status == "active"]

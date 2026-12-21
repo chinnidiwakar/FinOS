@@ -29,7 +29,7 @@ from api.repos.holdings import adjust_wallet_balance, upsert_holding_valuation
 from api.services.account_resolver import resolve_account
 from api.services.bills import reconcile_bills, settle_bill_by_account
 from api.services.categorization import apply_rules_to_txn
-from api.services.gmail_client import PROCESSED_LABEL, ERROR_LABEL, GmailClient
+from api.services.gmail_client import PROCESSED_LABEL, ERROR_LABEL, GmailClient, GmailMessageNotFound
 from api.services.ingest_log import record_event
 from api.services.matcher import Candidate, match_or_insert
 from parsers.bill_email_parser import (
@@ -424,6 +424,13 @@ async def _process_txn_alert(
             await adjust_wallet_balance(db, holding, signed_amount, parsed.txn_date)
         except Exception:
             logger.exception("email_ingest: wallet balance update failed for txn %s", txn_id)
+    elif txn_id and getattr(txn_type, "value", txn_type) == "cc_payment":
+        # Even when a CC payment confirmation merges with or duplicates an earlier
+        # alert (e.g. a CRED debit), still sweep open bills so it gets marked paid.
+        try:
+            await reconcile_bills(db, holding.person_id)
+        except Exception:
+            logger.exception("email_ingest: bill reconciliation failed for cc_payment txn %s", txn_id)
 
     logger.info(
         "email_ingest: %s — %s %s %s last4=%s ref=%s",
@@ -801,7 +808,19 @@ async def process_message(
     if await _is_processed(db, msg_id, person_id):
         return "already_processed"
 
-    raw = await gmail_client.get_raw(msg_id)
+    try:
+        raw = await gmail_client.get_raw(msg_id)
+    except GmailMessageNotFound:
+        await _record(db, msg_id, person_id, "skipped", error="message deleted in Gmail")
+        await record_event(
+            db,
+            channel="email",
+            status="skipped",
+            person_id=person_id,
+            external_id=msg_id,
+            error="message deleted in Gmail",
+        )
+        return "skipped"
     if raw is None:
         await _record(db, msg_id, person_id, "error", error="could not fetch raw")
         await record_event(
