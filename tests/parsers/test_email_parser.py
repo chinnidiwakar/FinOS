@@ -622,7 +622,11 @@ _RECEIVED_ICICI_USD = datetime(2026, 7, 12, 19, 14, 43)
 def test_icici_usd_purchase_amount():
     r = parse_email(ICICI_USD_BODY, "credit_cards@icici.bank.in", ICICI_USD_SUBJECT, _RECEIVED_ICICI_USD)
     assert r is not None
-    assert r.amount == Decimal("139.08")
+    # Forex transactions keep INR amount at 0.00 until statement settles,
+    # and carry the foreign currency + amount in dedicated fx_* fields.
+    assert r.amount == Decimal("0.00")
+    assert r.fx_currency == "USD"
+    assert r.fx_amount == Decimal("139.08")
 
 
 def test_icici_usd_purchase_direction():
@@ -912,3 +916,54 @@ def test_hdfc_savings_upi_vpa_debit_zerodha_email():
     assert r.txn_date == date(2026, 12, 10)
     assert r.merchant == "NSE ZERODHA COINS"
     assert r.txn_ref == "104677989715"
+
+
+def test_hdfc_savings_new_deposit_alert_neft():
+    body = (
+        "HDFC BANK Dear Customer, You have received a credit in your HDFC Bank account. "
+        "Details of the transaction: Amount received: INR 13,499.00 Account: XX1234 "
+        "Date: 23-DEC-2026 "
+        "Reference Details: NEFT Cr-IFSC0000001-ACME (INDIA) PVT LTD-JANE DOE-CITIN26000000001 "
+        "Available Balance: INR 24,224.56 For real-time account balance, please call 1800 270 3333."
+    )
+    r = parse_email(
+        body,
+        "HDFC Bank InstaAlerts <alerts@hdfcbank.bank.in>",
+        "New Deposit Alert: Check your A/c balance now!",
+        datetime(2026, 12, 23, 18, 9, 35),
+    )
+    assert r is not None
+    assert r.bank == "hdfc"
+    assert r.account_kind == "savings"
+    assert r.account_last4 == "1234"
+    assert r.direction == "credit"
+    assert r.txn_type.value == "standard"
+    assert r.amount == Decimal("13499.00")
+    assert r.txn_date == date(2026, 12, 23)
+    assert r.merchant == "ACME (INDIA) PVT LTD"
+    assert r.txn_ref == "CITIN26000000001"
+    assert r.description_raw == "NEFT Cr from ACME (INDIA) PVT LTD - HDFC ••1234 - Ref: CITIN26000000001"
+
+
+def test_hdfc_savings_new_deposit_alert_generic_ref():
+    body = (
+        "Dear Customer, You have received a credit in your HDFC Bank account. "
+        "Details of the transaction: Amount received: INR 2,500.00 Account: XX1234 "
+        "Date: 05-JAN-2027 "
+        "Reference Details: CASH DEPOSIT AT BRANCH "
+        "Available Balance: INR 26,724.56"
+    )
+    r = parse_email(
+        body,
+        "HDFC Bank InstaAlerts <alerts@hdfcbank.bank.in>",
+        "New Deposit Alert: Check your A/c balance now!",
+        datetime(2027, 1, 5, 10, 0, 0),
+    )
+    assert r is not None
+    assert r.amount == Decimal("2500.00")
+    assert r.direction == "credit"
+    assert r.txn_date == date(2027, 1, 5)
+    assert r.account_last4 == "1234"
+    assert r.merchant is None
+    assert r.txn_ref is None
+    assert "CASH DEPOSIT AT BRANCH" in r.description_raw

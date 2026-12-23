@@ -19,6 +19,7 @@ DELETE /connectors/mfcentral      → remove credentials
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from uuid import UUID
@@ -324,8 +325,14 @@ async def zerodha_save(body: ZerodhaCredentials, person_id: PersonID, db: DB):
     )
 
 
+def _zerodha_redirect_base(client: str) -> str:
+    if client == "mobile":
+        return "finsure://connections"
+    return f"{settings.public_base_url}/connections"
+
+
 @router.get("/zerodha/login-url")
-async def zerodha_login_url(person_id: PersonID, db: DB):
+async def zerodha_login_url(person_id: PersonID, db: DB, client: str | None = None):
     api_key = await repo.get(db, person_id, "zerodha", "api_key")
     if not api_key:
         raise HTTPException(status_code=400, detail="Zerodha API key not configured")
@@ -334,7 +341,11 @@ async def zerodha_login_url(person_id: PersonID, db: DB):
 
     state = secrets.token_urlsafe(24)
     redis = await get_redis()
-    await redis.setex(f"finos:zerodha_state:{state}", _ZERODHA_STATE_TTL, str(person_id))
+    payload = json.dumps({
+        "person_id": str(person_id),
+        "client": "mobile" if client == "mobile" else "web",
+    })
+    await redis.setex(f"finos:zerodha_state:{state}", _ZERODHA_STATE_TTL, payload)
     return {"url": build_login_url(api_key, state)}
 
 
@@ -345,26 +356,36 @@ async def zerodha_callback(
     status: str | None = None,
     state: str | None = None,
 ):
-    base = settings.public_base_url
-    if status != "success" or not request_token:
-        return RedirectResponse(f"{base}/connections?error=access_denied")
-    if not state:
-        return RedirectResponse(f"{base}/connections?error=expired_state")
+    client = "web"
+    person_id: UUID | None = None
+    if state:
+        from api.core.redis import get_redis
 
-    from api.core.redis import get_redis
+        redis = await get_redis()
+        raw = await redis.getdel(f"finos:zerodha_state:{state}")
+        if raw:
+            decoded = raw.decode() if isinstance(raw, bytes) else raw
+            if decoded.startswith("{"):
+                blob = json.loads(decoded)
+                person_id = UUID(blob["person_id"])
+                if blob.get("client") == "mobile":
+                    client = "mobile"
+            else:
+                # Backwards compatibility for plain UUID entries created before client tracking.
+                person_id = UUID(decoded)
+
+    target = _zerodha_redirect_base(client)
+    if status != "success" or not request_token:
+        return RedirectResponse(f"{target}?error=access_denied")
+    if not state or person_id is None:
+        return RedirectResponse(f"{target}?error=expired_state")
+
     from sync.zerodha_sync import exchange_request_token
 
-    redis = await get_redis()
-    pid_raw = await redis.get(f"finos:zerodha_state:{state}")
-    if not pid_raw:
-        return RedirectResponse(f"{base}/connections?error=expired_state")
-    await redis.delete(f"finos:zerodha_state:{state}")
-
-    person_id = UUID(pid_raw.decode() if isinstance(pid_raw, bytes) else pid_raw)
     api_key = await repo.get(db, person_id, "zerodha", "api_key")
     api_secret = await repo.get(db, person_id, "zerodha", "api_secret")
     if not api_key or not api_secret:
-        return RedirectResponse(f"{base}/connections?error=token_exchange_failed")
+        return RedirectResponse(f"{target}?error=token_exchange_failed")
 
     try:
         data = await exchange_request_token(api_key, api_secret, request_token)
@@ -373,9 +394,9 @@ async def zerodha_callback(
         })
     except Exception:
         logger.exception("zerodha_callback: token exchange failed for person %s", person_id)
-        return RedirectResponse(f"{base}/connections?error=token_exchange_failed")
+        return RedirectResponse(f"{target}?error=token_exchange_failed")
 
-    return RedirectResponse(f"{base}/connections?connected=zerodha")
+    return RedirectResponse(f"{target}?connected=zerodha")
 
 
 @router.post("/zerodha/sync", response_model=ZerodhaSyncResult)

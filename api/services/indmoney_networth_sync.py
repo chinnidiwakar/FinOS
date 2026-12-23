@@ -70,4 +70,8 @@ async def run_indmoney_networth_job() -> None:
                 )
             except Exception as e:  # noqa: BLE001 — isolate one bad connection
                 logger.exception("indmoney_networth: connection %s failed", conn.id)
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
                 await connections_repo.set_status(db, conn, status="error", last_error=str(e)[:500])

@@ -13,8 +13,8 @@ Text format layout:
   --------  ----------------------------------------  ----------------  --------  ------------------  ------------------  ------------------
   Date      Narration                                 Chq./Ref.No.      Value Dt  Withdrawal Amt.     Deposit Amt.      Closing Balance
   --------  ----------------------------------------  ----------------  --------  ------------------  ------------------  ------------------
-  01/12/26  UPI-CHINNI DIWAKAR-*****IDCB@AXL-DCBL000  0000927191708126  01/12/26                             19,200.00          148,007.66
-            0023-927191708126-TRAVEL MONEY
+  01/12/26  UPI-JANE DOE-*****EXAMPLE@AXL-DCBL000     0000123456789012  01/12/26                             19,200.00          148,007.66
+            0023-123456789012-TRAVEL MONEY
   ...
   STATEMENT SUMMARY ... Opening Balance ... Closing Bal ...
   ---  End Of Statement ---

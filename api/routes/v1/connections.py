@@ -166,15 +166,15 @@ async def callback(
     if provider is None:
         return RedirectResponse(f"{web}?error=unknown_provider", status_code=302)
     if error or not code or not state:
-        return RedirectResponse(f"{web}?error={error or 'missing_code'}", status_code=302)
+        from urllib.parse import quote
+        return RedirectResponse(f"{web}?error={quote(error or 'missing_code', safe='')}", status_code=302)
 
     from api.core.redis import get_redis
 
     redis = await get_redis()
-    raw = await redis.get(_state_key(state))
+    raw = await redis.getdel(_state_key(state))
     if not raw:
         return RedirectResponse(f"{web}?error=expired_state", status_code=302)
-    await redis.delete(_state_key(state))
     blob = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
     person_id = UUID(blob["person_id"])
     code_verifier = blob.get("code_verifier")
@@ -289,6 +289,10 @@ async def sync_now(connection_id: UUID, person_id: PersonID, db: DB):
         return {"ok": True, "counts": counts}
     except Exception as e:  # noqa: BLE001
         logger.exception("connections: manual sync failed for %s", connection_id)
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
         if oauth.is_transient_network_error(e):
             await repo.set_status(db, conn, status="active", last_error=str(e)[:500])
         else:

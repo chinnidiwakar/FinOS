@@ -9,13 +9,13 @@ this is a single parser, not one per product.
 Page 1 layout (pdfplumber extract_text, not layout mode):
 
   GSTIN of SBI Card : ...        Stmt/Debit Note/Credit Note/Tax Invoice (ORIGINAL FOR RECIPIENT)
-  CHINNI DIWAKAR  Credit Card Number
+  CARDHOLDER NAME  Credit Card Number
   XXXX XXXX XXXX XX83                     <- mask reveals only the last TWO digits
   *Total Amount Due ( ` )
   3,062.00                                <- amount is on the NEXT line
   **Minimum Amount Due( ` )
   STMT No. : I26110479462
-  CKYC No. : 20057350475719 200.00        <- min due ends this line
+  CKYC No. : 00000000000000 200.00        <- min due ends this line
   Credit Limit( ` ) ...  Statement Date
   3,13,000.00 93,900.00 04 Nov 2026
   Available Credit Limit ( ` ) ... Payment Due Date
@@ -23,7 +23,7 @@ Page 1 layout (pdfplumber extract_text, not layout mode):
   ...
   Date Transaction Details Amount ( ` )
   for Statement Period: 05 Oct 26 to 04 Nov 26
-  TRANSACTIONS FOR CHINNI DIWAKAR
+  TRANSACTIONS FOR CARDHOLDER NAME
   07 Oct 26 AMAZON PAY INDIA PRIVA Bangalore IN (Pay in EMIs) 5,448.10 D
   09 Oct 26 AMAZON PAY INDIA PRIVA Bangalore IN 5,399.10 C
   ...

@@ -175,6 +175,13 @@ def _parse_date(text: str, received_at: datetime) -> date:
             return date(int(m.group(3)), _MON[m.group(2).lower()], int(m.group(1)))
         except (KeyError, ValueError):
             pass
+    # "23-DEC-2026" (DD-MON-YYYY) — HDFC New Deposit Alert emails
+    m = re.search(r"(?<!\d)(\d{1,2})-([A-Za-z]{3})-(\d{4})(?!\d)", t)
+    if m:
+        try:
+            return date(int(m.group(3)), _MON[m.group(2).lower()], int(m.group(1)))
+        except (KeyError, ValueError):
+            pass
     # ISO "2026-12-10" — checked first so the DD-MM-YY pattern below can never
     # grab its tail ("26-12-10" → 2010-12-26).
     m = re.search(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)", t)
@@ -453,6 +460,51 @@ def _parse_hdfc(body: str, subject: str, received_at: datetime) -> ParsedEmail |
         txn_ref  = m.group(6)
         merchant = sender or vpa
         desc = f"UPI Credit from {merchant} ({vpa}) - HDFC ••{last4} - Ref: {txn_ref}"
+        return ParsedEmail(
+            amount=amt, txn_type=TxnType.standard, direction="credit",
+            txn_date=dt, account_last4=last4, account_kind="savings",
+            bank="hdfc", merchant=merchant, txn_ref=txn_ref,
+            description_raw=desc,
+        )
+
+    # Savings deposit credit (InstaAlert NEFT/IMPS/RTGS/other):
+    #   Subject: "New Deposit Alert: Check your A/c balance now!"
+    #   Body:    "You have received a credit in your HDFC Bank account.
+    #             Details of the transaction:
+    #             Amount received: INR 13,499.00
+    #             Account: XX1234
+    #             Date: 23-DEC-2026
+    #             Reference Details: NEFT Cr-IFSC0000001-ACME (INDIA) PVT LTD-JANE DOE-REF123456
+    #             Available Balance: INR 24,224.56"
+    m = re.search(
+        r"received\s+a\s+credit\s+in\s+your\s+HDFC\s+Bank\s+account"
+        r".*?Amount\s+received:\s*(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)"
+        r".*?Account:\s*[Xx*]*(\d{4})"
+        r".*?Date:\s*([\dA-Za-z\-/]+)"
+        r".*?Reference\s+Details:\s*(.+?)(?=\s+Available\s+Balance:|\s+For\s+real-time|\s+Thank\s+you|$)",
+        body, re.I | re.S,
+    )
+    if m:
+        amt = _parse_amount(m.group(1))
+        if amt is None:
+            return None
+        last4 = m.group(2)
+        dt = _parse_date(m.group(3), received_at)
+        ref_details = re.sub(r"\s+", " ", m.group(4)).strip()
+        merchant: str | None = None
+        txn_ref: str | None = None
+        parts = [p.strip() for p in ref_details.split("-") if p.strip()]
+        if len(parts) >= 4 and re.search(r"\b(NEFT|IMPS|RTGS)\b", parts[0], re.I):
+            merchant = parts[2]
+            txn_ref = parts[-1]
+        elif parts and re.fullmatch(r"[A-Z0-9]{8,}", parts[-1]):
+            txn_ref = parts[-1]
+        if merchant and txn_ref:
+            desc = f"{parts[0]} from {merchant} - HDFC ••{last4} - Ref: {txn_ref}"
+        elif txn_ref:
+            desc = f"Deposit Credit - HDFC ••{last4} - Ref: {txn_ref}"
+        else:
+            desc = f"Deposit Credit ({ref_details}) - HDFC ••{last4}"
         return ParsedEmail(
             amount=amt, txn_type=TxnType.standard, direction="credit",
             txn_date=dt, account_last4=last4, account_kind="savings",
@@ -854,6 +906,8 @@ _TXN_SUBJECT_PATS = [
     re.compile(r"\b(debit|credit)\s+transaction\s+alert\b", re.I),
     re.compile(r"\bstanding\s+instruction\b", re.I),
     re.compile(r"\baccount\s+update\s+for\s+your\b", re.I),
+    re.compile(r"\bNew\s+Deposit\s+Alert\b", re.I),
+    re.compile(r"\breceived\s+a\s+credit\s+in\s+your\b", re.I),
     re.compile(r"\bInternal\s+Fund\s+Transfer\b.*?\binitiated\b", re.I),
     re.compile(r"\bYour\s+payment\s+of\b.*?\bwas\s+successful\b", re.I),
     re.compile(r"\bYour\s+cashback\s+of\b", re.I),
@@ -948,7 +1002,7 @@ def _parse_amazonpay(body: str, subject: str, received_at: datetime) -> ParsedEm
     """
     Amazon Pay merchant checkout payment (paid using Amazon Pay balance):
       Subject: "Your payment of ₹ 423.0 to SWIGGY was successful"
-      Body:    "Hi Chinni, Your payment to SWIGGY is Approved. Amount: ₹423.0 Payment date: ..."
+      Body:    "Hi Customer, Your payment to SWIGGY is Approved. Amount: ₹423.0 Payment date: ..."
     """
     m_cashback = re.search(
         r"Your\s+cashback\s+of\s*₹?\s*([\d,]+(?:\.\d+)?)\s+is\s+here",
