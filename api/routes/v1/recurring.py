@@ -58,3 +58,75 @@ async def patch_recurring(series_id: UUID, body: RecurringVerdict, person_id: Pe
         raise HTTPException(status_code=404, detail="Recurring series not found")
     await db.commit()
     return RecurringSeriesRead.model_validate(series)
+
+
+from datetime import date as _date
+from decimal import Decimal as _Decimal
+from pydantic import BaseModel as _BaseModel
+
+
+class PriceChangeAlert(_BaseModel):
+    series_id: UUID
+    merchant_label: str
+    previous_amount: _Decimal
+    latest_amount: _Decimal
+    delta_amount: _Decimal
+    delta_pct: float
+    last_seen: _date | None
+
+
+def detect_price_changes(series_rows, latest_by_key: dict[str, tuple[_Decimal, _date]]) -> list[PriceChangeAlert]:
+    """Pure helper: flag active/confirmed series whose latest charge rose >= 3% and >= ₹20."""
+    alerts: list[PriceChangeAlert] = []
+    for s in series_rows:
+        info = latest_by_key.get(s.merchant_key)
+        if not info:
+            continue
+        latest_amt, latest_dt = info
+        prev_amt = _Decimal(str(s.typical_amount))
+        if prev_amt <= 0:
+            continue
+        delta = latest_amt - prev_amt
+        pct = float((delta / prev_amt) * 100)
+        if delta >= _Decimal("20") and pct >= 3.0:
+            alerts.append(
+                PriceChangeAlert(
+                    series_id=s.id,
+                    merchant_label=s.merchant_label,
+                    previous_amount=prev_amt.quantize(_Decimal("0.01")),
+                    latest_amount=latest_amt.quantize(_Decimal("0.01")),
+                    delta_amount=delta.quantize(_Decimal("0.01")),
+                    delta_pct=round(pct, 1),
+                    last_seen=latest_dt,
+                )
+            )
+    alerts.sort(key=lambda a: a.delta_pct, reverse=True)
+    return alerts
+
+
+@router.get("/price-changes", response_model=list[PriceChangeAlert])
+async def get_price_changes(person_id: PersonID, db: DB):
+    """Flag recurring bills/subscriptions whose latest payment jumped above typical amount (#6 from sure)."""
+    from sqlalchemy import select
+    from api.models.transactions import Transaction
+    from api.services.recurring import normalize_merchant
+
+    live = await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
+    if not live:
+        return []
+    keys = {s.merchant_key for s in live}
+    txns = (
+        await db.execute(
+            select(Transaction)
+            .where(Transaction.person_id == person_id, Transaction.amount < 0)
+            .order_by(Transaction.txn_date.desc())
+            .limit(500)
+        )
+    ).scalars().all()
+    latest_by_key: dict[str, tuple[_Decimal, _date]] = {}
+    for t in txns:
+        raw = t.merchant_clean or t.description_raw
+        k = normalize_merchant(raw)
+        if k in keys and k not in latest_by_key:
+            latest_by_key[k] = (abs(_Decimal(str(t.amount))), t.txn_date)
+    return detect_price_changes(live, latest_by_key)

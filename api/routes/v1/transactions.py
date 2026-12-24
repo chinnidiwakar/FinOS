@@ -73,6 +73,7 @@ async def get_transactions(
     to_date: date | None = Query(default=None),
     search: str | None = Query(default=None),
     categories: list[str] | None = Query(default=None),
+    tag_id: UUID | None = Query(default=None),
     needs_review: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
@@ -97,6 +98,13 @@ async def get_transactions(
         base = base.where(_like_contains(search))
     if categories:
         base = base.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
+    if tag_id:
+        from api.models.planning import TransactionTag
+        base = base.where(
+            Transaction.id.in_(
+                select(TransactionTag.transaction_id).where(TransactionTag.tag_id == tag_id)
+            )
+        )
     if needs_review:
         base = base.where(_NEEDS_REVIEW)
 

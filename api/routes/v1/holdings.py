@@ -41,6 +41,44 @@ async def get_holdings(
     )
 
 
+class SparklinePoint(BaseModel):
+    date: date
+    value: Decimal
+
+
+@router.get("/sparklines", response_model=dict[str, list[SparklinePoint]])
+async def get_holdings_sparklines(
+    db: DB,
+    person_id: PersonID,
+    days: int = Query(default=90, ge=7, le=365),
+):
+    """Return compact balance history series per holding for sparkline charts (#7 from sure)."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from api.models.holdings import HoldingValuation
+
+    cutoff = date.today() - timedelta(days=days)
+    holding_ids = (
+        await db.execute(select(Holding.id).where(Holding.person_id == person_id))
+    ).scalars().all()
+    if not holding_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(HoldingValuation.holding_id, HoldingValuation.as_of_date, HoldingValuation.value)
+            .where(
+                HoldingValuation.holding_id.in_(holding_ids),
+                HoldingValuation.as_of_date >= cutoff,
+            )
+            .order_by(HoldingValuation.holding_id.asc(), HoldingValuation.as_of_date.asc())
+        )
+    ).all()
+    out: dict[str, list[SparklinePoint]] = {}
+    for hid, as_of, val in rows:
+        out.setdefault(str(hid), []).append(SparklinePoint(date=as_of, value=val))
+    return out
+
+
 class MetalPurchaseCreate(BaseModel):
     grams: float
     total_cost_inr: float

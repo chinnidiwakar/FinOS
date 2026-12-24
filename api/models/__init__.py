@@ -5,6 +5,7 @@ from api.models.connections import Connection
 from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
 from api.models.invites import AppSetting, DismissedDuplicatePair, InviteCode
+from api.models.planning import Budget, Goal, GoalPledge, Tag, TransactionAttachment, TransactionTag
 from api.models.insurance import (
     HealthPolicyDetails,
     InsurancePolicy,
@@ -25,10 +26,13 @@ __all__ = [
     "AppSetting",
     "AuditEvent",
     "BillDigest",
+    "Budget",
     "CategoryRule",
     "Connection",
     "Counterparty",
     "DismissedDuplicatePair",
+    "Goal",
+    "GoalPledge",
     "Holding",
     "HoldingFlow",
     "HoldingValuation",
@@ -47,7 +51,10 @@ __all__ = [
     "PolicyVerificationEvent",
     "RecurringSeries",
     "SmsSenderRule",
+    "Tag",
     "Transaction",
+    "TransactionAttachment",
     "TransactionSplit",
+    "TransactionTag",
     "TxnType",
 ]
