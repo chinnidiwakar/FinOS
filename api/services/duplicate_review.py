@@ -177,7 +177,7 @@ async def merge_transactions(
         sa_update(Bill).where(Bill.paid_txn_id == drop_id).values(paid_txn_id=keep_id)
     )
     await db.execute(
-        sa_update(HoldingFlow).where(HoldingFlow.transaction_id == drop_id).values(transaction_id=keep_id)
+        sa_update(HoldingFlow).where(HoldingFlow.linked_transaction_id == drop_id).values(linked_transaction_id=keep_id)
     )
     # Remove any dismissed record referencing the dropped row.
     await db.execute(
@@ -188,12 +188,14 @@ async def merge_transactions(
             )
         )
     )
-    # Repoint transaction_observations if the table exists.
+    # Repoint transaction_observations inside a savepoint so a missing table
+    # can never abort the outer Postgres transaction.
     try:
-        await db.execute(
-            text("UPDATE transaction_observations SET transaction_id = :keep WHERE transaction_id = :drop"),
-            {"keep": str(keep_id), "drop": str(drop_id)},
-        )
+        async with db.begin_nested():
+            await db.execute(
+                text("UPDATE transaction_observations SET transaction_id = :keep WHERE transaction_id = :drop"),
+                {"keep": str(keep_id), "drop": str(drop_id)},
+            )
     except Exception:
         pass
 
