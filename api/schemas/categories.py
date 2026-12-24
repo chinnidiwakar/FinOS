@@ -112,3 +112,40 @@ class ApplyResult(BaseModel):
     llm_applied: int
     total_updated: int
     llm_skipped_reason: str | None = None  # set when LLM was requested but couldn't run
+
+
+class RulePreviewRequest(BaseModel):
+    pattern: str
+    pattern_type: str = "contains"
+    merchant_clean: str | None = None
+    limit: int = 10
+
+    @field_validator("pattern_type")
+    @classmethod
+    def validate_pattern_type(cls, v: str) -> str:
+        if v not in VALID_PATTERN_TYPES:
+            raise ValueError(f"pattern_type must be one of {VALID_PATTERN_TYPES}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_regex_compiles(self) -> "RulePreviewRequest":
+        if self.pattern_type == "regex":
+            try:
+                re.compile(self.pattern)
+            except re.error as e:
+                raise ValueError(f"Invalid regex pattern: {e}")
+        return self
+
+
+class RulePreviewSample(BaseModel):
+    id: UUID
+    txn_date: str
+    description_raw: str
+    merchant_clean: str | None
+    amount: str
+    current_category: str | None
+
+
+class RulePreviewResult(BaseModel):
+    match_count: int
+    samples: list[RulePreviewSample]

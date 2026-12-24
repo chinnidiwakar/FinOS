@@ -3,7 +3,7 @@ from api.routes.v1 import (
     auth, categories, persons, holdings, transactions,
     statements, dashboard, spend, sync, investments, ingest, connections,
     statement_secrets, bills, recurring, reconciliation, connectors, mcp,
-    counterparties, insurance,
+    counterparties, insurance, invites, export,
 )
 
 router = APIRouter(prefix="/v1")
@@ -27,3 +27,5 @@ router.include_router(insurance.router,         prefix="/insurance",          ta
 router.include_router(recurring.router,         prefix="/recurring",          tags=["recurring"])
 router.include_router(reconciliation.router,    prefix="/reconciliation",     tags=["reconciliation"])
 router.include_router(mcp.router,               prefix="/mcp",                tags=["mcp"])
+router.include_router(invites.router,           prefix="/invites",            tags=["invites"])
+router.include_router(export.router,            prefix="/export",             tags=["export"])

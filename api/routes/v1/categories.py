@@ -7,9 +7,10 @@ from api.repos.category_rules import (
 )
 from api.repos.transactions import list_used_categories
 from api.schemas.categories import (
-    ApplyResult, CategoryRuleCreate, CategoryRuleRead, CategoryRuleUpdate, STANDARD_CATEGORIES,
+    ApplyResult, CategoryRuleCreate, CategoryRuleRead, CategoryRuleUpdate,
+    RulePreviewRequest, RulePreviewResult, RulePreviewSample, STANDARD_CATEGORIES,
 )
-from api.services.categorization import run_categorization
+from api.services.categorization import rule_covers, run_categorization
 
 router = APIRouter()
 
@@ -68,6 +69,52 @@ async def delete_rule_endpoint(rule_id: UUID, db: DB, person_id: PersonID):
         raise HTTPException(status_code=404, detail="Rule not found")
     _check_owned(rule, person_id)
     await delete_rule(db, rule)
+
+
+@router.post("/rules/preview", response_model=RulePreviewResult)
+async def preview_rule(body: RulePreviewRequest, db: DB, person_id: PersonID):
+    """Dry-run a candidate category rule against this person's transactions."""
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from api.models.transactions import Transaction
+
+    pattern = body.pattern.strip()
+    if not pattern:
+        return RulePreviewResult(match_count=0, samples=[])
+
+    fake_rule = SimpleNamespace(
+        id=None,
+        pattern=pattern,
+        pattern_type=body.pattern_type,
+        merchant_clean=body.merchant_clean.strip() if body.merchant_clean else None,
+    )
+    txns = (
+        await db.execute(
+            select(Transaction)
+            .where(Transaction.person_id == person_id)
+            .order_by(Transaction.txn_date.desc())
+        )
+    ).scalars().all()
+
+    matched: list[Transaction] = []
+    for t in txns:
+        target = " ".join(filter(None, [t.merchant_clean, t.description_raw]))
+        if rule_covers(fake_rule, target):
+            matched.append(t)
+
+    lim = max(1, min(body.limit, 50))
+    samples = [
+        RulePreviewSample(
+            id=t.id,
+            txn_date=str(t.txn_date),
+            description_raw=t.description_raw,
+            merchant_clean=t.merchant_clean,
+            amount=str(t.amount),
+            current_category=t.user_category or t.category,
+        )
+        for t in matched[:lim]
+    ]
+    return RulePreviewResult(match_count=len(matched), samples=samples)
 
 
 @router.post("/apply", response_model=ApplyResult)

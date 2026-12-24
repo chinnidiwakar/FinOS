@@ -4,6 +4,7 @@ from api.models.bill_digest import BillDigest
 from api.models.connections import Connection
 from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
+from api.models.invites import AppSetting, DismissedDuplicatePair, InviteCode
 from api.models.insurance import (
     HealthPolicyDetails,
     InsurancePolicy,
@@ -21,15 +22,18 @@ from api.models.sms_sender_rules import SmsSenderRule
 from api.models.transactions import CategoryRule, Merchant, Transaction, TransactionSplit, TxnType
 
 __all__ = [
+    "AppSetting",
     "AuditEvent",
     "BillDigest",
     "CategoryRule",
     "Connection",
     "Counterparty",
+    "DismissedDuplicatePair",
     "Holding",
     "HoldingFlow",
     "HoldingValuation",
     "HealthPolicyDetails",
+    "InviteCode",
     "InsurancePolicy",
     "LifePolicyDetails",
     "McpOAuthClient",

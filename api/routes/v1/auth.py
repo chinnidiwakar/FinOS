@@ -120,11 +120,39 @@ async def _load_session_person(request: Request, db) -> Person | None:
 @router.post("/signup")
 @_limiter.limit("5/minute")
 async def signup(body: SignupRequest, response: Response, request: Request, db: DB):
-    """Create a new account. Requires a valid invite code."""
-    if not settings.signup_code:
+    """Create a new account. Requires signups enabled + a valid DB invite code or env SIGNUP_CODE."""
+    from datetime import datetime, timezone
+    from api.models.invites import InviteCode
+    from api.routes.v1.invites import hash_invite_code, is_signups_globally_enabled
+
+    if not await is_signups_globally_enabled(db):
         raise HTTPException(status_code=403, detail="signup_disabled")
 
-    if not secrets.compare_digest(body.invite_code, settings.signup_code):
+    now = datetime.now(timezone.utc)
+    code_ok = False
+    matched_invite: InviteCode | None = None
+
+    # 1. Check DB invite codes first (supports expiry, max_uses, revocation).
+    if body.invite_code.strip():
+        code_hash = hash_invite_code(body.invite_code)
+        matched_invite = (
+            await db.execute(select(InviteCode).where(InviteCode.code_hash == code_hash))
+        ).scalar_one_or_none()
+        if matched_invite is not None:
+            not_revoked = matched_invite.revoked_at is None
+            not_expired = matched_invite.expires_at is None or matched_invite.expires_at > now
+            has_uses = matched_invite.use_count < matched_invite.max_uses
+            if not_revoked and not_expired and has_uses:
+                code_ok = True
+
+    # 2. Fallback to legacy env SIGNUP_CODE for backwards compatibility.
+    if not code_ok and settings.signup_code:
+        if secrets.compare_digest(body.invite_code, settings.signup_code):
+            code_ok = True
+
+    if not code_ok:
+        if not settings.signup_code and matched_invite is None:
+            raise HTTPException(status_code=403, detail="invalid_invite_code")
         raise HTTPException(status_code=403, detail="invalid_invite_code")
 
     if len(body.password) < 12:
@@ -151,6 +179,8 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
         role="user",
     )
     db.add(person)
+    if matched_invite is not None:
+        matched_invite.use_count += 1
     await db.commit()
     await db.refresh(person)
 

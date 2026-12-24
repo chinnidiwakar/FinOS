@@ -120,6 +120,57 @@ async def get_transactions(
     )
 
 
+# ── Duplicate Merge Review Queue ──────────────────────────────────────────────
+
+from pydantic import BaseModel as _BaseModel
+
+
+class DuplicatePairRead(_BaseModel):
+    id: str
+    keep: TransactionRead
+    drop: TransactionRead
+    confidence: str
+    reason: str
+    amount_diff: Decimal
+    date_diff_days: int
+
+
+class MergeTransactionRequest(_BaseModel):
+    drop_id: UUID
+
+
+class DismissDuplicateRequest(_BaseModel):
+    txn_a_id: UUID
+    txn_b_id: UUID
+
+
+@router.get("/duplicates", response_model=list[DuplicatePairRead])
+async def get_duplicate_candidates(
+    db: DB,
+    person_id: PersonID,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    from api.services.duplicate_review import find_duplicate_candidates
+
+    pairs = await find_duplicate_candidates(db, person_id, limit=limit)
+    return [DuplicatePairRead(**p) for p in pairs]
+
+
+@router.post("/duplicates/dismiss")
+async def dismiss_duplicate(body: DismissDuplicateRequest, db: DB, person_id: PersonID):
+    from api.services.duplicate_review import dismiss_duplicate_pair
+
+    await dismiss_duplicate_pair(db, person_id, body.txn_a_id, body.txn_b_id)
+    return {"ok": True}
+
+
+@router.post("/{keep_id}/merge", response_model=TransactionRead)
+async def merge_duplicate(keep_id: UUID, body: MergeTransactionRequest, db: DB, person_id: PersonID):
+    from api.services.duplicate_review import merge_transactions
+
+    return await merge_transactions(db, person_id, keep_id, body.drop_id)
+
+
 @router.get("/export")
 async def export_csv(
     db: DB,
