@@ -91,11 +91,12 @@ class ChangePasswordRequest(BaseModel):
 
 
 class PersonInfo(BaseModel):
-    id:        str
-    name:      str
-    email:     str | None
-    role:      str
-    is_active: bool
+    id:          str
+    name:        str
+    email:       str | None
+    role:        str
+    is_active:   bool
+    mfa_enabled: bool = False
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -207,10 +208,20 @@ async def login(body: LoginRequest, response: Response, request: Request, db: DB
     if not person.is_active:
         raise HTTPException(status_code=403, detail="account_disabled")
 
+    from api.models.sure_advanced import UserMfa
+
+    mfa_row = (
+        await db.execute(select(UserMfa).where(UserMfa.person_id == person.id))
+    ).scalar_one_or_none()
     redis = await get_redis()
+    if mfa_row and mfa_row.is_enabled:
+        challenge = secrets.token_urlsafe(32)
+        await redis.setex(f"mfa_challenge:{challenge}", 300, str(person.id))
+        return {"mfa_required": True, "challenge_token": challenge}
+
     token = await create_session(redis, person.id)
     _set_session_cookie(response, token, request)
-    return PersonInfo(id=str(person.id), name=person.name, email=person.email, role=person.role, is_active=person.is_active)
+    return PersonInfo(id=str(person.id), name=person.name, email=person.email, role=person.role, is_active=person.is_active, mfa_enabled=False)
 
 
 @router.post("/logout")
@@ -256,4 +267,16 @@ async def get_me(request: Request, db: DB):
     person = await _load_session_person(request, db)
     if not person:
         return None
-    return PersonInfo(id=str(person.id), name=person.name, email=person.email, role=person.role, is_active=person.is_active)
+    from api.models.sure_advanced import UserMfa
+
+    mfa_row = (
+        await db.execute(select(UserMfa).where(UserMfa.person_id == person.id))
+    ).scalar_one_or_none()
+    return PersonInfo(
+        id=str(person.id),
+        name=person.name,
+        email=person.email,
+        role=person.role,
+        is_active=person.is_active,
+        mfa_enabled=bool(mfa_row and mfa_row.is_enabled),
+    )

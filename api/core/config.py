@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     # Private local directory for uploaded policy documents (never served publicly).
     documents_dir: str = "/app/data/documents"
 
+    # Optional Web Push (VAPID) keys for browser push notifications.
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = ""
+
     @model_validator(mode="after")
     def _default_google_oauth(self) -> "Settings":
         self.public_base_url = self.public_base_url.rstrip("/")

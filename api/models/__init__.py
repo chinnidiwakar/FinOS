@@ -6,6 +6,7 @@ from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
 from api.models.invites import AppSetting, DismissedDuplicatePair, InviteCode
 from api.models.planning import Budget, Goal, GoalPledge, Tag, TransactionAttachment, TransactionTag
+from api.models.sure_advanced import Loan, RetirementPlan, UserMfa, WebPushSubscription
 from api.models.insurance import (
     HealthPolicyDetails,
     InsurancePolicy,
@@ -40,6 +41,7 @@ __all__ = [
     "InviteCode",
     "InsurancePolicy",
     "LifePolicyDetails",
+    "Loan",
     "McpOAuthClient",
     "McpOAuthGrant",
     "Merchant",
@@ -50,6 +52,7 @@ __all__ = [
     "PolicyPremium",
     "PolicyVerificationEvent",
     "RecurringSeries",
+    "RetirementPlan",
     "SmsSenderRule",
     "Tag",
     "Transaction",
@@ -57,4 +60,6 @@ __all__ = [
     "TransactionSplit",
     "TransactionTag",
     "TxnType",
+    "UserMfa",
+    "WebPushSubscription",
 ]

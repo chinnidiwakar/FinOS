@@ -16,7 +16,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pdfplumber
-from pdfplumber.utils.exceptions import PdfminerException
+try:
+    from pdfplumber.utils.exceptions import PdfminerException
+except ImportError:
+    try:
+        from pdfminer.pdfdocument import PDFPasswordIncorrect as PdfminerException
+    except ImportError:
+        PdfminerException = Exception  # type: ignore[assignment,misc]
 
 
 class PDFPasswordRequiredError(Exception):
@@ -443,7 +449,7 @@ def parse_insurance_policy_pdf(
             pages_text = [page.extract_text() or "" for page in pdf.pages[:4]]
     except PdfminerException as exc:
         err_name = type(exc.args[0]).__name__ if exc.args else ""
-        if "Password" in err_name or "PDFPasswordIncorrect" in str(exc):
+        if "Password" in type(exc).__name__ or "Password" in err_name or "PDFPasswordIncorrect" in str(exc):
             raise PDFPasswordRequiredError(
                 "This PDF is password-protected or the supplied password was incorrect."
             ) from exc
