@@ -4,9 +4,7 @@ A self-hosted personal finance system built for how money actually moves in
 India: bank SMS alerts, statement emails, and PDF/CSV/XLSX statements all feed
 one reconciled ledger, alongside investments across every major asset class.
 
-**Source of truth:** PostgreSQL. **Clients:** Next.js web app, a Kotlin
-Multiplatform mobile app (Android live, iOS in progress), and a read-only MCP
-server for AI-agent access.
+**Source of truth:** PostgreSQL. **Active clients:** [**FinSureUI**](https://github.com/chinnidiwakar/FinSure-UI) (React/Vite web app), [**FinSureMobile**](https://github.com/chinnidiwakar/FinSureMobile) (Android Compose client), and a read-only MCP server for AI-agent access. *(Legacy `web/` and `android-app/` remain in this repo temporarily and are planned for retirement.)*
 
 ---
 
@@ -14,24 +12,27 @@ server for AI-agent access.
 
 | Feature | Status |
 |---|---|
-| Bank SMS ingestion (real-time, on-device forwarding) | ✅ Live |
+| Bank SMS ingestion (real-time, on-device forwarding + retry queue) | ✅ Live |
 | Gmail statement/bill email ingestion (OAuth, auto-parsed) | ✅ Live |
 | Upload bank/CC statements → auto-categorize → dashboard | ✅ Live |
-| Cross-source dedup (SMS + email + statement, same transaction) | ✅ Live |
-| Multi-profile (family members, admin switching) | ✅ Live |
+| Cross-source dedup + **Duplicate Merge Review Queue** (±3 days, `max(₹100, 5%)`) | ✅ Live |
+| Multi-profile (family members, **Invite Codes UI** + global signup kill-switch) | ✅ Live |
+| **TOTP MFA** (`pyotp`, 8 single-use recovery codes, Redis login challenge) | ✅ Live |
 | Investment portfolio — stocks, ETFs, MFs, US stocks, NPS, PPF, EPF, gold | ✅ Live |
-| Spend analysis with category drill-down | ✅ Live |
-| Recurring subscription/EMI detection (rule + LLM adjudicated) | ✅ Live |
+| **Budgets**, **Savings Goals & Account Pledges**, **Tags**, **Transaction Splits**, **Receipt Attachments** | ✅ Live |
+| **Loans / EMI Tracker** (reducing-balance EMI + amortization schedule) | ✅ Live |
+| **Retirement / FIRE Planner** (inflation-adjusted accumulation & drawdown) | ✅ Live |
+| Spend analysis with category drill-down & **Account Sparklines** | ✅ Live |
+| Recurring subscription/EMI detection + **Price-Change Alerts** | ✅ Live |
 | Bill tracking with due-date reminders + auto-reconciliation | ✅ Live |
-| Insurance policies, premiums & document verification | ✅ Live |
+| Insurance policies, premiums & **HDFC ERGO / LIC PDF** parsing + document verification | ✅ Live |
 | Bank-balance reconciliation (income vs. tracked spend bridge) | ✅ Live |
-| Rule-based + LLM (cheap-model, batched) categorization | ✅ Live |
+| Rule-based + LLM categorization + **Rule Dry-Run Preview** | ✅ Live |
+| **Full ZIP Backup Export & Idempotent Restore/Import** | ✅ Live |
+| **Web Push Notifications** (optional VAPID + `pywebpush`) | ✅ Live |
 | Per-profile auth (Argon2id passwords, Redis sessions) | ✅ Live |
-| Android app (KMP, SMS ingestion, biometric unlock) | ✅ Live |
-| iOS app (shared KMP core) | 🔧 In progress |
-| MCP server — read-only agent access (Claude Code / Desktop) | ✅ Live |
-| Investment connectors — Groww, MFCentral, IndMoney | ✅ Live |
-| AI agents (spending leak detector, goal tracker) | 📋 Planned |
+| MCP server — read-only agent access (Claude Code / Desktop + remote OAuth) | ✅ Live |
+| Investment connectors — Groww, MFCentral, IndMoney, Zerodha Kite (web + mobile deep-link) | ✅ Live |
 
 ---
 
@@ -426,6 +427,29 @@ Kotlin Multiplatform rewrite — Android live, iOS sharing the same Compose UI c
 
 Everything below is relative to the **initial public release** (`696b157`).
 Newest first.
+
+### Latest migrations & optional environment variables
+
+Recent additive migrations (run `alembic upgrade head` after pulling):
+- `0034` — Typed forex fields on transactions (`fx_currency`, `fx_amount`, `fx_inr_amount`)
+- `0035` — `invite_codes`, `dismissed_duplicate_pairs`, `app_settings` (`signups_enabled` toggle)
+- `0036` — `budgets`, `goals`, `goal_pledges`, `tags`, `transaction_tags`, `transaction_attachments`
+- `0037` — `user_mfa`, `loans`, `retirement_plans`, `web_push_subscriptions`
+
+Optional `.env` variables for Web Push notifications:
+```env
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:admin@example.com
+```
+*(Install `pywebpush` in the API image to dispatch live push payloads; without it `/v1/web-push/test` returns a graceful JSON message.)*
+
+### 2026-12-25 — Sure-inspired planning, security & notification wave
+
+- **#1–#7 Planning & ledger enrichment (`0036`):** Budgets, Savings Goals & Holding Pledges, Tags (+ `tag_id` filter on `/v1/transactions`), Transaction Splits, Receipt Attachments (`DOCUMENTS_DIR`), Recurring Price-Change Alerts, and Account Sparklines.
+- **#8–#11 Ops & data safety (`0035`):** Duplicate Merge Review Queue (`GET /v1/transactions/duplicates`, merge preserving refs/notes/observations/bill links, dismiss pairs), Invite Codes UI + global `signups_enabled` toggle, Full ZIP Backup Export & Idempotent Restore, and Category Rule Dry-Run Preview.
+- **#12–#15 Security & long-term planning (`0037`):** TOTP MFA (`pyotp` + 8 recovery codes + Redis login challenge), Loans / EMI Tracker (reducing-balance EMI & amortization schedule), Retirement / FIRE Planner (inflation-adjusted projection), and Web Push subscription API.
+- **Parsers & connectors:** HDFC InstaAlert deposit credits (`DD-MON-YYYY`), LIC policy schedule & renewal receipt PDF parsing, resilient `pdfplumber` exception import in `parsers/insurance_pdf.py`, and Zerodha Kite `client=mobile` deep-link callback (`finsure://connections`).
 
 ### 2026-12-12 — EMI classification + ingest diagnostics
 
