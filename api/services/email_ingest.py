@@ -125,6 +125,7 @@ _DISCOVERY_DOMAINS = [
     "@go-scapia.com",
     "@slicepay.in",
     "@proteantech.in",
+    "@mailer.proteantech.in",
     "@cra-nsdl.com",
     "@nsdl.co.in",
     "@mmtcpamp.com",
@@ -604,14 +605,56 @@ async def _process_statement_attachment(
             stem_digits = "".join(ch for ch in Path(filename).stem if ch.isdigit())
             if len(stem_digits) >= 8:
                 pw_candidates.append(stem_digits)
+            # Check any explicit NPS holding password override first (works even without DOB).
+            nps_holdings = (
+                await db.execute(
+                    select(Holding.id).where(
+                        Holding.person_id == person_id,
+                        Holding.holding_type == "nps",
+                        Holding.is_active.is_(True),
+                    )
+                )
+            ).scalars().all()
+            for hid in nps_holdings:
+                override = await get_override(db, hid)
+                if override and override.get("password"):
+                    pw_candidates.append(override["password"])
             if dob_pw:
+                ddmm = dob_pw.strftime("%d%m")
+                # Protean monthly email statements use first 4 letters of name (lowercase) + DDMM.
+                person_name = (
+                    await db.execute(select(Person.name).where(Person.id == person_id))
+                ).scalar_one_or_none() or ""
+                alpha_only = "".join(ch for ch in person_name if ch.isalpha())
+                first_token = "".join(ch for ch in person_name.split()[0] if ch.isalpha()) if person_name.split() else ""
+                for base in (first_token[:4], alpha_only[:4]):
+                    if len(base) == 4:
+                        pw_candidates.extend([
+                            f"{base.lower()}{ddmm}",
+                            f"{base.upper()}{ddmm}",
+                            f"{base.capitalize()}{ddmm}",
+                        ])
                 pw_candidates.extend([dob_pw.strftime("%d%m%Y"), dob_pw.strftime("%d-%m-%Y")])
-            for pw in pw_candidates:
+            # Deduplicate while preserving order.
+            seen_pw: set[str | None] = set()
+            dedup_pws: list[str | None] = []
+            for cand in pw_candidates:
+                if cand not in seen_pw:
+                    seen_pw.add(cand)
+                    dedup_pws.append(cand)
+            for pw in dedup_pws:
                 nps_parsed = parse_protean_nps_pdf(tmp_path, password=pw)
                 if nps_parsed is not None:
                     from sync.nps_sync import sync_nps_statement
                     res = await sync_nps_statement(db, person_id, nps_parsed)
                     return "inserted", res["schemes_count"], res["pran_last4"], None
+            if "proteantech.in" in sender.lower() or "cra-nsdl.com" in sender.lower():
+                return (
+                    "error",
+                    0,
+                    None,
+                    "Protean NPS PDF could not be unlocked or parsed — verify DOB/name or set an NPS holding password override in Settings",
+                )
         finally:
             tmp_path.unlink(missing_ok=True)
 
