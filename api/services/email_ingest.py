@@ -616,7 +616,7 @@ async def _process_statement_attachment(
                 )
             ).scalars().all()
             for hid in nps_holdings:
-                override = await get_override(db, hid)
+                override = await get_override(db, person_id, hid)
                 if override and override.get("password"):
                     pw_candidates.append(override["password"])
             if dob_pw:
