@@ -1130,7 +1130,7 @@ async def _reconcile_message_inner(
         status = await _process_bill_notification(db, raw, sender, subject, received_at, person_id)
         if status in ("bill_created", "reconciled"):
             await db.execute(
-                text("UPDATE email_messages SET status = :status WHERE gmail_msg_id = :mid AND person_id = :pid"),
+                text("UPDATE email_messages SET status = :status, error = NULL WHERE gmail_msg_id = :mid AND person_id = :pid"),
                 {"status": status, "mid": msg_id, "pid": pid},
             )
             await record_event(
@@ -1161,7 +1161,7 @@ async def _reconcile_message_inner(
                 last4 = att_last4
         if status == "inserted":
             await db.execute(
-                text("UPDATE email_messages SET status = :status WHERE gmail_msg_id = :mid AND person_id = :pid"),
+                text("UPDATE email_messages SET status = :status, error = NULL WHERE gmail_msg_id = :mid AND person_id = :pid"),
                 {"status": status, "mid": msg_id, "pid": pid},
             )
             await record_event(
@@ -1180,7 +1180,7 @@ async def _reconcile_message_inner(
     if status in ("inserted", "merged", "duplicate"):
         await db.execute(
             text("""
-                UPDATE email_messages SET status = :status, txn_id = :txn_id
+                UPDATE email_messages SET status = :status, txn_id = :txn_id, error = NULL
                 WHERE gmail_msg_id = :mid AND person_id = :pid
             """),
             {"status": status, "txn_id": str(txn_id) if txn_id else None, "mid": msg_id, "pid": pid},
