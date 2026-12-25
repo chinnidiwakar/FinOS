@@ -88,6 +88,19 @@ async def sync_nps_statement(
         holding = await _find_nps_holding(
             session, person_id, pran_last4, parsed.tier, scheme_code, s.scheme_name
         )
+        if holding is not None:
+            existing_meta = dict(holding.metadata_ or {})
+            # Never clobber a known invested_value / average_price / xirr with 0 / None
+            if invested <= 0 and float(existing_meta.get("invested_value") or 0) > 0:
+                meta["invested_value"] = existing_meta["invested_value"]
+                meta["average_price"] = existing_meta.get("average_price") or meta["average_price"]
+            if parsed.xirr is None and existing_meta.get("xirr") is not None:
+                meta["xirr"] = existing_meta["xirr"]
+            if "returns" in existing_meta and "returns" not in meta:
+                meta["returns"] = existing_meta["returns"]
+            existing_meta.update(meta)
+            meta = existing_meta
+
         if holding is None:
             holding = Holding(
                 id=uuid.uuid4(),

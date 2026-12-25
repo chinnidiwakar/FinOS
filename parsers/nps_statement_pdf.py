@@ -97,16 +97,29 @@ def parse_protean_nps_pdf(
             pass
 
     # Investment Summary: "(A) (B) (C) D=(A-B)+C (E)\n1,26,008.56 2 1,00,000.00 ..."
+    # Allow minor spacing/newline variations between header labels and numeric row.
     total_value = Decimal(0)
     total_contribution = Decimal(0)
     sum_m = re.search(
-        r"\(A\)\s+\(B\)\s+\(C\)\s+D=\(A-B\)\+C\s+\(E\)\s*\n"
-        r"([\d,]+\.\d+)\s+\d+\s+([\d,]+\.\d+)",
+        r"\(A\)\s+\(B\)\s+\(C\)\s+D\s*=\s*\(\s*A\s*-\s*B\s*\)\s*\+\s*C\s+\(E\)\s+"
+        r"([\d,]+\.\d+)\s+[\d,]+\s+([\d,]+\.\d+)",
         text,
+        re.I,
     )
     if sum_m:
         total_value = _dec(sum_m.group(1))
         total_contribution = _dec(sum_m.group(2))
+    else:
+        # Fallback: look for "Investment Summary" block with 2+ currency figures
+        inv_block = re.search(r"Investment\s+Summary(.*?)Investment\s+Details", text, re.S | re.I)
+        if inv_block:
+            nums = re.findall(r"([\d,]+\.\d{2})", inv_block.group(1))
+            if len(nums) >= 2:
+                try:
+                    total_value = _dec(nums[0])
+                    total_contribution = _dec(nums[1])
+                except InvalidOperation:
+                    pass
 
     xirr: float | None = None
     xirr_m = re.search(r"Return on Investment\s+(-?\d+(?:\.\d+)?)%", text, re.I)
