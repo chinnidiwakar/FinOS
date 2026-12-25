@@ -1,7 +1,5 @@
 """TOTP MFA routes (#12): setup, enable, disable, status, and login challenge verification."""
 
-from __future__ import annotations
-
 import base64
 import hashlib
 import secrets
