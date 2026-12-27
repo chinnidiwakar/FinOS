@@ -109,7 +109,7 @@ async def get_price_changes(person_id: PersonID, db: DB):
     """Flag recurring bills/subscriptions whose latest payment jumped above typical amount (#6 from sure)."""
     from sqlalchemy import select
     from api.models.transactions import Transaction
-    from api.services.recurring import normalize_merchant
+    from api.services.recurring import series_key
 
     live = await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
     if not live:
@@ -125,8 +125,13 @@ async def get_price_changes(person_id: PersonID, db: DB):
     ).scalars().all()
     latest_by_key: dict[str, tuple[_Decimal, _date]] = {}
     for t in txns:
-        raw = t.merchant_clean or t.description_raw
-        k = normalize_merchant(raw)
-        if k in keys and k not in latest_by_key:
-            latest_by_key[k] = (abs(_Decimal(str(t.amount))), t.txn_date)
+        # series_key() is the same normaliser recurring detection used to build
+        # series.merchant_key — comparing against normalize_merchant()'s
+        # (kind, label) tuple never matched, so no alert could ever fire.
+        sk = series_key(t.description_raw, t.merchant_clean)
+        if sk is None:
+            continue
+        key = sk[1]
+        if key in keys and key not in latest_by_key:
+            latest_by_key[key] = (abs(_Decimal(str(t.amount))), t.txn_date)
     return detect_price_changes(live, latest_by_key)

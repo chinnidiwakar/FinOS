@@ -14,7 +14,6 @@ POST /v1/export/import → Restores a ZIP produced by /v1/export/zip into the
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import zipfile
@@ -33,6 +32,7 @@ from api.models.holdings import Holding
 from api.models.recurring import RecurringSeries
 from api.models.transactions import CategoryRule, Transaction, TxnType
 from api.repos.holdings import get_latest_valuations, upsert_holding_valuation
+from api.repos.transactions import compute_source_row_hash
 
 router = APIRouter()
 
@@ -305,8 +305,10 @@ async def import_zip(db: DB, person_id: PersonID, file: UploadFile = File(...)):
                 res.transactions_skipped += 1
                 continue
             desc = row.get("description_raw", "")
-            raw_sig = f"{acct_id}|{tdate}|{amt}|{desc}|{row.get('txn_ref', '')}"
-            row_hash = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+            # Use the canonical ingest hash so restoring a backup onto a profile
+            # that already has the same parsed rows skips them instead of
+            # inserting duplicates.
+            row_hash = compute_source_row_hash(acct_id, tdate, amt, desc)
             if row_hash in existing_hashes:
                 res.transactions_skipped += 1
                 continue

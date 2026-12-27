@@ -13,14 +13,15 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete as sa_delete, or_, select, text, update as sa_update
+from sqlalchemy import and_, delete as sa_delete, func, or_, select, text, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.bills import Bill
 from api.models.holdings import HoldingFlow
 from api.models.invites import DismissedDuplicatePair
-from api.models.transactions import Transaction
+from api.models.planning import TransactionAttachment
+from api.models.transactions import Transaction, TransactionSplit
 
 _SOURCE_RANK = {
     "statement": 4,
@@ -198,6 +199,32 @@ async def merge_transactions(
             )
     except Exception:
         pass
+
+    # Repoint receipt attachments so uploaded files stay with the surviving row
+    # (their DB rows cascade-delete with `drop`, but the files on disk would leak).
+    await db.execute(
+        sa_update(TransactionAttachment)
+        .where(TransactionAttachment.transaction_id == drop_id)
+        .values(transaction_id=keep_id)
+    )
+    # transaction_splits has a non-cascading FK to transactions — move the
+    # duplicate's splits onto the survivor when it has none, otherwise drop
+    # them, so deleting `drop` can't fail with a foreign-key violation.
+    keep_has_splits = (
+        await db.execute(
+            select(func.count())
+            .select_from(TransactionSplit)
+            .where(TransactionSplit.transaction_id == keep_id)
+        )
+    ).scalar_one() > 0
+    if keep_has_splits:
+        await db.execute(sa_delete(TransactionSplit).where(TransactionSplit.transaction_id == drop_id))
+    else:
+        await db.execute(
+            sa_update(TransactionSplit)
+            .where(TransactionSplit.transaction_id == drop_id)
+            .values(transaction_id=keep_id)
+        )
 
     await db.delete(drop)
     await db.commit()
