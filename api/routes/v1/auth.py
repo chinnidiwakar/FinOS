@@ -132,6 +132,7 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
     now = datetime.now(timezone.utc)
     code_ok = False
     matched_invite: InviteCode | None = None
+    invite_used: InviteCode | None = None
 
     # 1. Check DB invite codes first (supports expiry, max_uses, revocation).
     if body.invite_code.strip():
@@ -145,6 +146,7 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
             has_uses = matched_invite.use_count < matched_invite.max_uses
             if not_revoked and not_expired and has_uses:
                 code_ok = True
+                invite_used = matched_invite
 
     # 2. Fallback to legacy env SIGNUP_CODE for backwards compatibility.
     if not code_ok and settings.signup_code:
@@ -152,8 +154,6 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
             code_ok = True
 
     if not code_ok:
-        if not settings.signup_code and matched_invite is None:
-            raise HTTPException(status_code=403, detail="invalid_invite_code")
         raise HTTPException(status_code=403, detail="invalid_invite_code")
 
     if len(body.password) < 12:
@@ -180,10 +180,18 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
         role="user",
     )
     db.add(person)
-    if matched_invite is not None:
-        matched_invite.use_count += 1
+    if invite_used is not None:
+        # Only count the invite when it was actually the code that authorised
+        # signup — the legacy env SIGNUP_CODE must not burn a DB invite's uses.
+        invite_used.use_count += 1
     await db.commit()
     await db.refresh(person)
+
+    # Give the new account the default SMS sender allowlist — migration 0027
+    # only seeded people who existed at the time, and the Android client
+    # forwards nothing when the server returns an empty sender list.
+    from api.repos import sms_sender_rules as sms_sender_rules_repo
+    await sms_sender_rules_repo.ensure_defaults(db, person.id)
 
     redis = await get_redis()
     token = await create_session(redis, person.id)

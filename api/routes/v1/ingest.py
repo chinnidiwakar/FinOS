@@ -161,6 +161,7 @@ async def sms_senders(
     person_id = await _resolve_ingest_person(db, x_api_key)
     if person_id is None:
         return {"senders": []}
+    await sms_sender_rules_repo.ensure_defaults_if_empty(db, person_id)
     rules = await sms_sender_rules_repo.list_active_for_person(db, person_id)
     return {"senders": [{"pattern": r.sender_pattern, "provider": r.provider, "kind": r.kind} for r in rules]}
 
@@ -168,6 +169,7 @@ async def sms_senders(
 @router.get("/sms/senders/manage", response_model=list[SmsSenderRuleRead])
 async def list_sms_sender_rules(person_id: PersonID, db: DB) -> list[SmsSenderRule]:
     """All sender rules (active + inactive) for the Settings UI (session auth)."""
+    await sms_sender_rules_repo.ensure_defaults_if_empty(db, person_id)
     return await sms_sender_rules_repo.list_for_person(db, person_id)
 
 
@@ -350,12 +352,34 @@ async def ingest_sms(
     except ValueError:
         received_at = datetime.utcnow()
 
-    parsed = parse_sms(body.body, body.sender, received_at)
+    try:
+        parsed = parse_sms(body.body, body.sender, received_at)
+    except Exception:
+        # A parser crash must never 500 the webhook: the SMS would vanish with
+        # no activity-log row at all. Record it as an `error` event (with the
+        # raw body) so it shows up in SMS Activity and can be diagnosed.
+        logger.exception("ingest/sms: parser failed for sender=%s", body.sender)
+        await record_event(
+            db,
+            channel="sms",
+            status="error",
+            person_id=token_person_id,
+            sender=body.sender,
+            raw_body=body.body,
+            error="Parser error — this SMS format could not be parsed",
+            received_at=received_at,
+        )
+        return SMSIngestResponse(status="error")
+
     if parsed is None:
         # Not a transaction — check for a CC statement-generated summary before
         # giving up (these carry a billing summary, not a single transaction, so
         # they never come back from parse_sms/ParsedSMS).
-        summary = parse_statement_sms(body.body, body.sender, received_at)
+        try:
+            summary = parse_statement_sms(body.body, body.sender, received_at)
+        except Exception:
+            logger.exception("ingest/sms: statement parser failed for sender=%s", body.sender)
+            summary = None
         if summary is not None:
             holding = await _resolve_statement_sms_holding(db, token_person_id, summary)
             bank_key = "federal" if summary.last4 is None else ("icici" if "icici" in body.sender.lower() else "axis")
@@ -388,7 +412,11 @@ async def ingest_sms(
             )
             return SMSIngestResponse(status="unresolved_account")
 
-        bal = parse_balance_sms(body.body, body.sender, received_at)
+        try:
+            bal = parse_balance_sms(body.body, body.sender, received_at)
+        except Exception:
+            logger.exception("ingest/sms: balance parser failed for sender=%s", body.sender)
+            bal = None
         if bal is not None:
             account_id = await resolve_account(
                 db, bal.account_last4, bal.account_kind,

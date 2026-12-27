@@ -52,7 +52,7 @@ class ParsedSMS:
     txn_date:     date
     account_last4: str          # last 4 digits of card or account number
     account_kind: str           # "cc" | "savings" | "wallet"
-    bank:         str           # "hdfc" | "axis" | "kotak"
+    bank:         str | None    # "hdfc" | "axis" | "icici" | ... (None = unknown)
     merchant:     str | None    # VPA, merchant name, or beneficiary
     txn_ref:      str | None    # UPI / NEFT / IMPS reference — primary dedup key
     description_raw: str        # original raw SMS (stored verbatim)
@@ -80,6 +80,8 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_axis(raw, received_at)
     elif "kotakb" in s:
         result = _parse_kotak(raw, received_at)
+    elif "icicibk" in s or "icici" in s:
+        result = _parse_icici(raw, received_at)
     elif "pluxee" in s:
         result = _parse_pluxee(raw, received_at)
     elif "juspay" in s:
@@ -98,7 +100,11 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
     if result is None and "federal bank" in raw.lower() and "one credit card" in raw.lower():
         result = _parse_federal_onecard(raw, received_at)
 
-    return result or _axios_fallback(raw, sender, received_at)
+    return (
+        result
+        or _axios_fallback(raw, sender, received_at)
+        or _parse_generic(raw, sender, received_at)
+    )
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -127,10 +133,22 @@ def _date(s: str, received_at: datetime) -> date:
     m = re.match(r"(\d{1,2})-(\d{1,2})-(\d{4})", s)
     if m:
         return date(int(m[3]), int(m[2]), int(m[1]))
+    # DD-MMM-YYYY e.g. 27-DEC-2026 — must come BEFORE the 2-digit-year branch,
+    # otherwise re.match swallows "20" out of the year and returns 2020.
+    m = re.match(r"(\d{1,2})-([A-Z]{3})-(\d{4})\b", s.upper())
+    if m and m[2] in _MONTH_ABB:
+        return date(int(m[3]), _MONTH_ABB[m[2]], int(m[1]))
     # DD-MMM-YY e.g. 28-MAY-25
-    m = re.match(r"(\d{2})-([A-Z]{3})-(\d{2})", s.upper())
+    m = re.match(r"(\d{1,2})-([A-Z]{3})-(\d{2})\b", s.upper())
     if m and m[2] in _MONTH_ABB:
         return date(2000 + int(m[3]), _MONTH_ABB[m[2]], int(m[1]))
+    # "27 Dec 2026" / "27 Dec, 2026" / "Dec 27, 2026"
+    m = re.match(r"(\d{1,2})[\s-]+([A-Za-z]{3}),?[\s-]+(\d{4})\b", s)
+    if m and m[2].upper() in _MONTH_ABB:
+        return date(int(m[3]), _MONTH_ABB[m[2].upper()], int(m[1]))
+    m = re.match(r"([A-Za-z]{3})\s+(\d{1,2}),?\s+(\d{4})\b", s)
+    if m and m[1].upper() in _MONTH_ABB:
+        return date(int(m[3]), _MONTH_ABB[m[1].upper()], int(m[2]))
     # DD-MM-YY or DD/MM/YY e.g. 03-06-25 or 10/12/26
     m = re.match(r"(\d{2})[-/](\d{2})[-/](\d{2})$", s)
     if m:
@@ -541,6 +559,107 @@ def _parse_axis(raw: str, received_at: datetime) -> ParsedSMS | None:
             account_last4=m[2], account_kind="cc", bank="axis",
             merchant="Axis Cashback", txn_ref=None, description_raw=raw,
         )
+
+    return None
+
+
+# ── ICICI Bank ────────────────────────────────────────────────────────────────
+
+def _find_date_token(text: str) -> str | None:
+    """First date-looking token in the message (DD-Mon-YY, DD-MM-YYYY, ...)."""
+    m = re.search(
+        r"\b(\d{1,2}[-/][A-Za-z]{3}[-/]\d{2,4}"
+        r"|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}"
+        r"|\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})\b",
+        text,
+    )
+    if m:
+        return m.group(1)
+    m = re.search(r"\b([A-Za-z]{3}\s+\d{1,2},?\s+\d{4})\b", text)
+    return m.group(1) if m else None
+
+
+def _parse_icici(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    def _txn_date() -> date:
+        tok = _find_date_token(t)
+        return _date(tok, received_at) if tok else received_at.date()
+
+    # 1. Credit card spend —
+    #    "ICICI Bank Credit Card XX1234 has been used for Rs. 1,234.56 at AMAZON on 24-Dec-26."
+    #    "Transaction alert: INR 1,234.56 spent on your ICICI Bank Credit Card XX1234 at AMAZON..."
+    #    "ICICI Bank Credit Card XX1234 debited with INR 1,234.56 on 24-DEC-26 at AMAZON."
+    m_amt_first = re.search(
+        r"(?:Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)\s+(?:spent|used)\b.*?"
+        r"ICICI\s+Bank\s+Credit\s+Card\s*(?:no\.?\s*)?(?:XX|X|\*)?\s*(\d{4})\b",
+        t, re.I,
+    )
+    m_card_first = re.search(
+        r"ICICI\s+Bank\s+Credit\s+Card\s*(?:no\.?\s*)?(?:XX|X|\*)?\s*(\d{4})\b"
+        r".{0,90}?(?:has\s+been\s+used\s+for|used\s+for|debited\s+with|spent)\s*(?:of\s+)?"
+        r"(?:Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if m_amt_first or m_card_first:
+        if m_amt_first:
+            a, last4 = _amt(m_amt_first.group(1)), m_amt_first.group(2)
+        else:
+            last4, a = m_card_first.group(1), _amt(m_card_first.group(2))
+        if a:
+            merchant = None
+            mm = re.search(r"\b(?:at|@)\s+(.+?)(?:\s+on\s+\d|\s*\.|$)", t, re.I)
+            if mm:
+                merchant = mm.group(1).strip(" .")
+            return ParsedSMS(
+                amount=a, txn_type=_classify(merchant, t), direction="debit",
+                txn_date=_txn_date(), account_last4=last4, account_kind="cc",
+                bank="icici", merchant=merchant, txn_ref=extract_reference_value(t),
+                description_raw=raw,
+            )
+
+    # 2. Savings debit / credit —
+    #    "ICICI Bank: Rs 500.00 debited from your A/c XX1234 on 24-Dec-26. Info: UPI/... Avl Bal: Rs. ..."
+    #    "ICICI Bank: Rs. 5,000.00 credited to your A/c XX1234 on 24-12-2026..."
+    a_first = re.search(
+        r"(?:Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)\s*(?:has\s+been\s+|is\s+)?(debited|credited)\b"
+        r"[^.]{0,60}?\bA/?c\s*(?:no\.?\s*)?(?:XX|X|\*)?\s*(\d{4})\b",
+        t, re.I,
+    )
+    if a_first:
+        a = _amt(a_first.group(1))
+        direction = "credit" if a_first.group(2).lower() == "credited" else "debit"
+        last4 = a_first.group(3)
+        merchant = None
+        mm = re.search(r"\b(?:to|at|@)\s+(.+?)(?:\s+on\s+\d|\s*\.|\s+UPI|\s+Ref|$)", t, re.I)
+        if mm:
+            merchant = mm.group(1).strip(" .")
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=_classify(merchant, t), direction=direction,
+                txn_date=_txn_date(), account_last4=last4, account_kind="savings",
+                bank="icici", merchant=merchant, txn_ref=extract_reference_value(t),
+                description_raw=raw, available_balance=_extract_savings_balance(t),
+            )
+
+    # 3. Account-first wording —
+    #    "Your ICICI Bank Account XX1234 has been debited by Rs.500.00 on 24-Dec-2026..."
+    acct_first = re.search(
+        r"\b(?:A/?c|account)\s*(?:no\.?\s*)?(?:XX|X|\*)?\s*(\d{4})\b[^.]{0,30}?\bhas\s+been\s+"
+        r"(debited|credited)\s*(?:with|by|for)?\s*(?:Rs\.?|INR)?\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if acct_first:
+        last4 = acct_first.group(1)
+        direction = "credit" if acct_first.group(2).lower() == "credited" else "debit"
+        a = _amt(acct_first.group(3))
+        if a:
+            return ParsedSMS(
+                amount=a, txn_type=_classify(None, t), direction=direction,
+                txn_date=_txn_date(), account_last4=last4, account_kind="savings",
+                bank="icici", merchant=None, txn_ref=extract_reference_value(t),
+                description_raw=raw, available_balance=_extract_savings_balance(t),
+            )
 
     return None
 
@@ -1071,3 +1190,75 @@ def _axios_fallback(raw: str, sender: str, received_at: datetime) -> ParsedSMS |
             merchant=merchant, txn_ref=txn_ref, description_raw=raw,
         )
     return None
+
+
+# ── Generic fallback ──────────────────────────────────────────────────────────
+# Last resort for banks without a bespoke parser (SBI, IDFC, IDBI, IndusInd, …)
+# and new phrasing from known banks. Deliberately strict: it needs a past-tense
+# debit/credit verb, an INR amount, and an account/card last-4 — so promotional
+# or informational texts from bank senders are not booked as transactions.
+
+_GENERIC_BANK_FROM_SENDER = [
+    ("hdfc", "HDFC"), ("axis", "Axis"), ("icici", "ICICI"), ("kotak", "Kotak"),
+    ("sbi", "SBI"), ("idfc", "IDFC"), ("idbi", "IDBI"), ("indus", "IndusInd"),
+    ("yes", "YES"), ("federal", "Federal"),
+]
+
+
+def _parse_generic(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    # Redundant confirmations the dedicated parsers deliberately skip.
+    if re.search(r"NACH debit towards .+?with UMRN", t, re.I):
+        return None
+    if re.search(r"RECEIVED TOWARDS YOUR CREDIT CARD", t, re.I):
+        return None
+
+    verb = re.search(r"\b(debited|credited|spent|withdrawn|deducted)\b", t, re.I)
+    if not verb:
+        return None
+    direction = "credit" if verb.group(1).lower() == "credited" else "debit"
+
+    amt_m = re.search(r"(?:Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)", t, re.I)
+    if not amt_m:
+        return None
+    amount = _amt(amt_m.group(1))
+    if not amount or amount <= 0:
+        return None
+
+    last4_m = re.search(r"(?:A/?c|acct|account|card)\b[^0-9]{0,24}?(\d{4})\b", t, re.I)
+    if not last4_m:
+        last4_m = re.search(r"\b[X*]{1,2}(\d{4})\b", t)
+    if not last4_m:
+        return None
+    last4 = last4_m.group(1)
+
+    is_cc = bool(re.search(r"\bcredit\s*card\b|\bcard\b", t, re.I)) and not re.search(
+        r"\bA/?c\b|\baccount\b", t, re.I
+    )
+
+    bank = None
+    sl = sender.lower()
+    for needle, name in _GENERIC_BANK_FROM_SENDER:
+        if needle in sl:
+            bank = name
+            break
+
+    merchant = None
+    mm = re.search(r"\b(?:to|at|@)\s+(.+?)(?:\s+on\s+\d|\s+ref\b|\s*\.|$)", t, re.I)
+    if mm:
+        merchant = mm.group(1).strip(" .")
+
+    tok = _find_date_token(t)
+    return ParsedSMS(
+        amount=amount,
+        txn_type=_classify(merchant, t),
+        direction=direction,
+        txn_date=_date(tok, received_at) if tok else received_at.date(),
+        account_last4=last4,
+        account_kind="cc" if is_cc else "savings",
+        bank=bank,
+        merchant=merchant,
+        txn_ref=extract_reference_value(t),
+        description_raw=raw,
+    )

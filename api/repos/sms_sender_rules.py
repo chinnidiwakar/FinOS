@@ -1,9 +1,55 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.sms_sender_rules import SmsSenderRule
+
+# Default allowlist for every person (same seed as migration 0027). The Android
+# client forwards NOTHING when GET /v1/ingest/sms/senders returns an empty list,
+# so a person without rows would silently receive no SMS transactions at all.
+DEFAULT_SMS_SENDER_RULES: list[tuple[str, str, str]] = [
+    ("hdfcbk", "HDFC Bank", "bank"),
+    ("axisbk", "Axis Bank", "bank"),
+    ("icicibk", "ICICI Bank", "bank"),
+    ("kotakb", "Kotak Mahindra Bank", "bank"),
+    ("pluxee", "Pluxee", "wallet"),
+    ("juspay", "Amazon Pay", "wallet"),
+    ("airbnk", "Airtel", "wallet"),
+]
+
+
+async def ensure_defaults(session: AsyncSession, person_id: uuid.UUID) -> None:
+    """Insert the default sender rules for a person (existing rows are untouched)."""
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "person_id": person_id,
+            "sender_pattern": pattern,
+            "provider": provider,
+            "kind": kind,
+        }
+        for pattern, provider, kind in DEFAULT_SMS_SENDER_RULES
+    ]
+    stmt = pg_insert(SmsSenderRule).values(rows).on_conflict_do_nothing()
+    await session.execute(stmt)
+    await session.commit()
+
+
+async def ensure_defaults_if_empty(session: AsyncSession, person_id: uuid.UUID) -> None:
+    """
+    Self-heal accounts created after migration 0027 (it only seeded people who
+    existed at the time). Only a person with ZERO rows gets defaults — someone
+    who deactivated every rule still has rows, so their choice is preserved.
+    """
+    has_any = (
+        await session.execute(
+            select(exists().where(SmsSenderRule.person_id == person_id))
+        )
+    ).scalar()
+    if not has_any:
+        await ensure_defaults(session, person_id)
 
 
 async def list_for_person(session: AsyncSession, person_id: uuid.UUID) -> list[SmsSenderRule]:

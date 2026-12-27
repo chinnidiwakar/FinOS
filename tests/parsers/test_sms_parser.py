@@ -479,3 +479,86 @@ def test_hdfc_savings_upi_debit_zerodha_sms():
     assert r.txn_date == date(2026, 12, 10)
     assert r.merchant == "NSE ZERODHA COINS"
     assert r.txn_ref == "104677989715"
+
+
+# ── ICICI Bank transaction SMS ───────────────────────────────────────────────
+
+def test_icici_savings_upi_debit():
+    sms = (
+        "ICICI Bank: Rs 500.00 debited from your A/c XX1234 on 24-Dec-26. "
+        "Info: UPI/P2M/512345678901/SWIGGY. Avl Bal: Rs. 10,500.00"
+    )
+    r = parse_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 24, 10, 0, 0))
+    assert r is not None
+    assert r.bank == "icici"
+    assert r.account_kind == "savings"
+    assert r.account_last4 == "1234"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("500.00")
+    assert r.txn_date == date(2026, 12, 24)
+    assert r.txn_ref == "512345678901"
+    assert r.available_balance == Decimal("10500.00")
+
+
+def test_icici_savings_credit_and_4digit_year_date():
+    sms = "ICICI Bank: INR 5,000.00 credited to your A/c XX1234 on 27-Dec-2026. Info: NEFT"
+    r = parse_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 27, 9, 0, 0))
+    assert r is not None
+    assert r.direction == "credit"
+    assert r.amount == Decimal("5000.00")
+    # DD-MMM-YYYY must not be read as DD-MMM-YY (which would swallow "20" → 2020).
+    assert r.txn_date == date(2026, 12, 27)
+
+
+def test_icici_credit_card_spend_card_first():
+    sms = "ICICI Bank Credit Card XX5678 has been used for Rs. 1,234.56 at AMAZON on 24-Dec-26."
+    r = parse_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 24, 12, 0, 0))
+    assert r is not None
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "5678"
+    assert r.amount == Decimal("1234.56")
+    assert r.merchant == "AMAZON"
+    assert r.direction == "debit"
+
+
+def test_icici_credit_card_spend_amount_first():
+    sms = (
+        "Transaction alert: INR 1,234.56 spent on your ICICI Bank Credit "
+        "Card XX5678 at AMAZON on 24-Dec-26."
+    )
+    r = parse_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 24, 12, 0, 0))
+    assert r is not None
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "5678"
+    assert r.amount == Decimal("1234.56")
+
+
+def test_icici_statement_sms_still_routes_to_statement_parser():
+    sms = (
+        "ICICI Bank Credit Card XX0001 Statement is sent to ch... "
+        "Total of Rs 1,176.09 or minimum of Rs 100.00 is due by 23-DEC-26."
+    )
+    assert parse_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 23, 9, 0, 0)) is None
+    s = parse_statement_sms(sms, "AD-ICICIBK-S", datetime(2026, 12, 23, 9, 0, 0))
+    assert s is not None and s.total_due == Decimal("1176.09")
+
+
+# ── Generic fallback for banks without a bespoke parser ──────────────────────
+
+def test_generic_fallback_parses_sbi_debit():
+    sms = (
+        "Dear Customer, Your A/c XXXXX1234 has been debited with INR 500.00 on "
+        "24-12-2026 to VPA swiggy@sbi. Ref 623456789012."
+    )
+    r = parse_sms(sms, "AD-SBIINB-S", datetime(2026, 12, 24, 13, 0, 0))
+    assert r is not None
+    assert r.account_last4 == "1234"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("500.00")
+    assert r.bank == "SBI"
+    assert r.txn_date == date(2026, 12, 24)
+
+
+def test_generic_fallback_ignores_promotional_sms():
+    sms = "Get Rs 500 cashback when you spend on your SBI credit card this month. T&C apply."
+    assert parse_sms(sms, "AD-SBIINB-S", datetime(2026, 12, 24, 13, 0, 0)) is None
