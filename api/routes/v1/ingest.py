@@ -920,21 +920,55 @@ async def _reconcile_sms(
             status = await _replay_sms_payload(
                 db, person_id, sender, raw, received_at, last4_filter=last4,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("ingest/reconcile: SMS replay failed for event %s", row["id"])
             errors += 1
+            # Persist why so the row is diagnosable in SMS Activity instead of
+            # being a silent repeat-failure forever.
+            try:
+                await db.rollback()
+                await db.execute(
+                    text("UPDATE ingest_events SET status = 'error', error = :err WHERE id = :eid"),
+                    {"err": f"SMS replay failed: {exc}"[:500], "eid": str(row["id"])},
+                )
+                await db.commit()
+            except Exception:
+                logger.exception("ingest/reconcile: could not persist SMS replay error")
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             continue
         if status is None:
             continue
         if status in ("inserted", "merged", "duplicate", "bill_created", "reconciled"):
             await db.execute(
-                text("UPDATE ingest_events SET status = :status WHERE id = :eid"),
+                text("UPDATE ingest_events SET status = :status, error = NULL WHERE id = :eid"),
                 {"status": status, "eid": str(row["id"])},
             )
             await db.commit()
             recovered += 1
         elif status == "unresolved_account":
             errors += 1
+            # Keep the row in the backlog (adding the account later will recover
+            # it) but store a helpful reason so the reconcile result can say
+            # which SMS is stuck and what's missing.
+            reason = "No matching account for this SMS — add the account, then reconcile again"
+            try:
+                p = parse_sms(raw, sender, received_at)
+                if p is not None:
+                    reason = (
+                        f"No matching account for last4={p.account_last4 or '?'} "
+                        f"({p.account_kind}, {p.bank or 'unknown bank'}) — add it in "
+                        "Accounts, then reconcile again"
+                    )
+            except Exception:
+                pass
+            await db.execute(
+                text("UPDATE ingest_events SET error = :err WHERE id = :eid"),
+                {"err": reason[:500], "eid": str(row["id"])},
+            )
+            await db.commit()
         else:
             still_skipped += 1
     return recovered, still_skipped, errors
@@ -1016,6 +1050,30 @@ async def reconcile(body: ReconcileRequest, person_id: PersonID, db: DB) -> Reco
             for er in err_rows:
                 detail = (er["error"] or er["subject"] or er["sender"] or "unknown").strip()
                 error_details.append(f"[{er['status']}] {er['sender'] or 'unknown'}: {detail[:180]}")
+            # SMS failures live in ingest_events, not email_messages — without
+            # this the toast showed a bare "1 error(s)" and never said which SMS.
+            sms_err_rows = (await db.execute(
+                text("""
+                    SELECT status, sender, last4, bank, error
+                    FROM ingest_events
+                    WHERE person_id = :pid AND channel = 'sms'
+                      AND status IN ('error', 'unresolved_account')
+                    ORDER BY received_at DESC
+                    LIMIT 5
+                """),
+                {"pid": str(person_id)},
+            )).mappings().all()
+            for er in sms_err_rows:
+                fallback = (
+                    f"no matching account (last4={er['last4'] or '?'}"
+                    + (f", {er['bank']}" if er["bank"] else "") + ")"
+                    if er["status"] == "unresolved_account"
+                    else "this SMS could not be parsed"
+                )
+                detail = (er["error"] or fallback).strip()
+                error_details.append(
+                    f"[SMS {er['status']}] {er['sender'] or 'unknown'}: {detail[:180]}"
+                )
 
         return ReconcileResponse(
             recovered=email_recovered + sms_recovered,

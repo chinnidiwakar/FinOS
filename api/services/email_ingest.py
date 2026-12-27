@@ -1282,6 +1282,29 @@ async def reconcile_unresolved(
             row["received_at"] or datetime.utcnow(),
         )
         counts[status] = counts.get(status, 0) + 1
+        if status in ("skipped", "unresolved_account", "error"):
+            # Persist the replay outcome. Without this, an email that stays
+            # unresolved_account (or now replays to skipped) keeps its stale
+            # status forever — it's replayed on every reconcile, and a
+            # skipped→unresolved_account flip stays invisible to the
+            # reconcile error_details query (which filters on email status).
+            try:
+                await db.execute(
+                    text(
+                        "UPDATE email_messages SET status = :status "
+                        "WHERE gmail_msg_id = :mid AND person_id = :pid"
+                    ),
+                    {"status": status, "mid": row["gmail_msg_id"], "pid": pid},
+                )
+                await db.commit()
+            except Exception:
+                logger.exception(
+                    "reconcile: could not persist status for msg %s", row["gmail_msg_id"]
+                )
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
     remaining = max(0, int(total) - (offset + len(rows)))
     return counts, remaining
 
