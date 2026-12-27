@@ -133,22 +133,33 @@ class IdbiSavingsPDFParser(BaseParser):
             return False
 
     def parse(self, file: Path) -> list[ParsedTxn]:
+        return _extract_txns_from_lines(self._read_lines(file))
+
+    def statement_balance(self, file: Path) -> tuple[Decimal, date] | None:
+        text = "\n".join(self._read_lines(file))
+        for m in _CLOSING_RE.finditer(text):
+            dt = _parse_date(m.group(1))
+            if dt:
+                return _signed_balance(_dec(m.group(2)), m.group(3)), dt
+        return None
+
+    def _read_lines(self, file: Path) -> list[str]:
+        """Page-by-page text extraction that tolerates a page pdfminer can't
+        decode (raises PdfminerException with an empty message, which otherwise
+        aborts the whole annual statement)."""
         pw = self._password or ""
         all_lines: list[str] = []
         with pdfplumber.open(file, password=pw) as pdf:
             for page in pdf.pages:
-                text = page.extract_text(layout=True) or page.extract_text() or ""
-                all_lines.extend(text.splitlines())
-        return _extract_txns_from_lines(all_lines)
-
-    def statement_balance(self, file: Path) -> tuple[Decimal, date] | None:
-        pw = self._password or ""
-        with pdfplumber.open(file, password=pw) as pdf:
-            for page in pdf.pages:
-                text = page.extract_text(layout=True) or page.extract_text() or ""
-                m = _CLOSING_RE.search(text)
-                if m:
-                    dt = _parse_date(m.group(1))
-                    if dt:
-                        return _signed_balance(_dec(m.group(2)), m.group(3)), dt
-        return None
+                try:
+                    text = page.extract_text(layout=True) or ""
+                except Exception:
+                    text = ""
+                if not text:
+                    try:
+                        text = page.extract_text() or ""
+                    except Exception:
+                        text = ""
+                if text:
+                    all_lines.extend(text.splitlines())
+        return all_lines

@@ -760,6 +760,15 @@ async def _process_statement_attachment(
         except ValueError as exc:
             last_error = exc
             continue
+        except Exception as exc:
+            # e.g. pdfminer's PdfminerException — str() is empty, so name the
+            # type explicitly to keep the Activity error row readable.
+            name = type(exc).__name__
+            msg = str(exc)[:400]
+            last_error = ValueError(
+                f"{name} parsing '{filename}'" + (f": {msg}" if msg else "")
+            )
+            continue
         return ("inserted" if inserted > 0 else "skipped"), inserted, last4, None
 
     if last_error is not None:
@@ -985,7 +994,7 @@ async def process_message(
                 last4, amount = backup
                 error_msg = None
     except Exception as e:
-        err_str = str(e)[:500]
+        err_str = (str(e) or type(e).__name__)[:500]
         logger.exception("email_ingest: error processing msg %s", msg_id)
         await _record(db, msg_id, person_id, "error", error=err_str, received_at=received_at,
                       sender=sender, subject=subject)
@@ -1076,7 +1085,7 @@ async def reconcile_message(
                     "UPDATE email_messages SET status = 'error', error = :err "
                     "WHERE gmail_msg_id = :mid AND person_id = :pid"
                 ),
-                {"err": str(exc)[:1000], "mid": msg_id, "pid": str(person_id)},
+                {"err": (str(exc) or type(exc).__name__)[:1000], "mid": msg_id, "pid": str(person_id)},
             )
             await db.commit()
         except Exception:
@@ -1086,6 +1095,32 @@ async def reconcile_message(
             except Exception:
                 pass
         return "error"
+
+
+async def _persist_email_failure(
+    db: AsyncSession, msg_id: str, person_id: UUID, error: str, status: str = "error",
+) -> None:
+    """Best-effort: write why an email failed so the Activity / Reconcile view
+    can show a real reason instead of falling back to the subject line."""
+    try:
+        await db.rollback()
+    except Exception:
+        pass
+    try:
+        await db.execute(
+            text(
+                "UPDATE email_messages SET status = :status, error = :err "
+                "WHERE gmail_msg_id = :mid AND person_id = :pid"
+            ),
+            {"status": status, "err": error[:1000], "mid": msg_id, "pid": str(person_id)},
+        )
+        await db.commit()
+    except Exception:
+        logger.exception("could not persist email failure for msg %s", msg_id)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 async def _reconcile_message_inner(
@@ -1109,10 +1144,18 @@ async def _reconcile_message_inner(
             error="message deleted in Gmail",
         )
         return "skipped"
-    except Exception:
+    except Exception as exc:
         logger.warning("reconcile: could not fetch %s", msg_id)
+        await _persist_email_failure(
+            db, msg_id, person_id,
+            f"Could not fetch email from Gmail ({type(exc).__name__}) — retry reconcile",
+        )
         return "error"
     if raw is None:
+        await _persist_email_failure(
+            db, msg_id, person_id,
+            "Could not fetch email from Gmail (empty response) — retry reconcile",
+        )
         return "error"
 
     import email as _e
@@ -1149,16 +1192,19 @@ async def _reconcile_message_inner(
     if statement_attachments:
         status = "skipped"
         last4: str | None = None
+        att_err: str | None = None
         for filename, content in statement_attachments:
-            att_status, att_inserted, att_last4, _ = await _process_statement_attachment(
+            att_status, att_inserted, att_last4, err = await _process_statement_attachment(
                 db, msg_id, sender, subject, filename, content, person_id,
             )
             if att_inserted > 0:
                 status = att_status
                 last4 = att_last4
+                att_err = None
             elif status == "skipped":
                 status = att_status
                 last4 = att_last4
+                att_err = err
         if status == "inserted":
             await db.execute(
                 text("UPDATE email_messages SET status = :status, error = NULL WHERE gmail_msg_id = :mid AND person_id = :pid"),
@@ -1172,6 +1218,14 @@ async def _reconcile_message_inner(
             await db.commit()
             await gmail_client.remove_label(msg_id, ERROR_LABEL)
             await gmail_client.add_label(msg_id, PROCESSED_LABEL)
+        elif status in ("error", "unresolved_account"):
+            # Persist the reason from the attachment attempt (previously the
+            # 4th tuple value was discarded, leaving error blank).
+            await _persist_email_failure(
+                db, msg_id, person_id,
+                att_err or f"Statement attachment {status} (no parser matched)",
+                status=status,
+            )
         return status
 
     status, txn_id, bank, last4, amount, direction, txn_ref = await _process_txn_alert(

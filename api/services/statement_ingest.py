@@ -234,10 +234,23 @@ async def ingest_statement_bytes(
             "statement_ingest: bytes path matched %s for '%s' (password hint: %s)",
             type(parser).__name__, filename, "****" if working_password else "none",
         )
-        return await _run_ingest(
-            db, parser, tmp_path, holding_id, person_id,
-            source=source, source_ref=source_ref,
-            run_categorization=run_categorization,
-        )
+        try:
+            return await _run_ingest(
+                db, parser, tmp_path, holding_id, person_id,
+                source=source, source_ref=source_ref,
+                run_categorization=run_categorization,
+            )
+        except ValueError:
+            raise
+        except Exception as exc:
+            # Surface the parser's real failure. pdfplumber/pdfminer exceptions
+            # often have an EMPTY str() (e.g. PdfminerException), which used to
+            # leave email_messages.error blank and the Activity row unexplained.
+            name = type(exc).__name__
+            msg = str(exc)[:400]
+            raise ValueError(
+                f"{type(parser).__name__} could not parse '{filename}': "
+                + (f"{name}: {msg}" if msg else name)
+            ) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
