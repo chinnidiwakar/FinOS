@@ -45,14 +45,16 @@ Flow:
 import logging
 import secrets
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from api.core.config import settings
 from api.core.deps import DB, PersonID
+from api.models.bills import Bill
 from api.models.holdings import Holding
 from api.models.persons import Person
 from api.models.sms_sender_rules import SmsSenderRule
@@ -250,6 +252,77 @@ async def _upsert_cc_statement_bill_from_sms(
         logger.exception("ingest/sms: bill reconciliation failed for %s (non-fatal)", biller)
 
 
+async def _resolve_parsed_account(
+    db: DB, person_id: UUID | None, parsed,
+) -> UUID | None:
+    """Resolve a parsed SMS's account. Falls back to a CC-only lookup when the
+    SMS carried no card last4 (e.g. YES BANK payment receipts)."""
+    account_id = await resolve_account(
+        db, parsed.account_last4, parsed.account_kind,
+        person_id=person_id, institution=parsed.bank,
+    )
+    if (
+        account_id is None
+        and person_id is not None
+        and parsed.account_kind == "cc"
+        and not parsed.account_last4
+    ):
+        account_id = await _resolve_cc_without_last4(db, person_id, parsed)
+    return account_id
+
+
+async def _resolve_cc_without_last4(db: DB, person_id: UUID, parsed) -> UUID | None:
+    """
+    Best-effort resolution for a credit-card SMS that has no card last4.
+    Narrows to the card by matching the SMS's post-payment total/min due (when
+    present) against each candidate card's latest open cc_statement bill;
+    otherwise only resolves if the person has exactly one card at that bank.
+    """
+    q = select(Holding.id).where(
+        Holding.person_id == person_id,
+        Holding.holding_type == "credit_card",
+        Holding.is_active.is_(True),
+    )
+    if parsed.bank:
+        q = q.where(Holding.institution.ilike(f"%{parsed.bank}%"))
+    ids = [row[0] for row in (await db.execute(q)).all()]
+    if len(ids) == 1:
+        return ids[0]
+    if len(ids) < 2 or (parsed.cc_min_due is None and parsed.cc_total_due is None):
+        return None
+
+    def _close(a, b) -> bool:
+        if a is None or b is None:
+            return False
+        return abs(Decimal(str(a)) - Decimal(str(b))) <= Decimal("0.01")
+
+    matches: list[UUID] = []
+    for hid in ids:
+        row = (await db.execute(
+            select(Bill.amount_due, Bill.min_due, Bill.due_date)
+            .where(
+                Bill.person_id == person_id,
+                Bill.account_id == hid,
+                Bill.kind == "cc_statement",
+                Bill.status == "open",
+            )
+            .order_by(Bill.due_date.desc())
+            .limit(1)
+        )).first()
+        if row is None:
+            continue
+        bill_amount, bill_min, bill_due = row
+        due_ok = parsed.cc_due_date is None or bill_due == parsed.cc_due_date
+        min_ok = parsed.cc_min_due is not None and _close(bill_min, parsed.cc_min_due)
+        after_ok = (
+            parsed.cc_total_due is not None
+            and _close(Decimal(str(bill_amount)) - parsed.amount, parsed.cc_total_due)
+        )
+        if due_ok and (min_ok or after_ok):
+            matches.append(hid)
+    return matches[0] if len(matches) == 1 else None
+
+
 async def _replay_sms_payload(
     db: DB,
     person_id: UUID,
@@ -267,11 +340,7 @@ async def _replay_sms_payload(
     if parsed is not None:
         if last4_filter and parsed.account_last4 != last4_filter:
             return None
-        account_id = await resolve_account(
-            db, parsed.account_last4, parsed.account_kind,
-            person_id=person_id,
-            institution=parsed.bank if not parsed.account_last4 else None,
-        )
+        account_id = await _resolve_parsed_account(db, person_id, parsed)
         if account_id is None:
             return "unresolved_account"
         holding = await db.get(Holding, account_id)
@@ -464,10 +533,7 @@ async def ingest_sms(
         )
         return SMSIngestResponse(status="skipped")
 
-    account_id = await resolve_account(
-        db, parsed.account_last4, parsed.account_kind, person_id=token_person_id,
-        institution=parsed.bank,
-    )
+    account_id = await _resolve_parsed_account(db, token_person_id, parsed)
     if account_id is None:
         logger.info(
             "ingest/sms: unresolved account last4=%s kind=%s bank=%s",
@@ -905,7 +971,7 @@ async def _reconcile_sms(
               AND raw_body IS NOT NULL AND raw_body != ''
               AND person_id = :pid
               {date_filter}
-            ORDER BY received_at DESC
+            ORDER BY received_at ASC
             LIMIT 500
         """),
         params,

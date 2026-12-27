@@ -585,3 +585,125 @@ def test_axis_payment_reminder_parses_as_statement_summary():
     assert s.min_due == Decimal("100")
     assert s.due_date == date(2027, 1, 1)
     assert s.last4 == "0763"
+
+
+# ── YES BANK newer SMS shapes (no time in spend alerts, statement, payment) ──
+
+def test_yes_bank_spend_without_time():
+    sms = (
+        "INR 270.00 spent on YES BANK Card X5236 @UPI AL SABA RESTAURANT "
+        "13-12-2026 pm. Avl Lmt INR 457,723.00. SMS BLKCC 5236 to 9840909000 if not you"
+    )
+    r = parse_sms(sms, "AD-YESBNK-S", datetime(2026, 12, 13, 19, 20))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "5236"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("270.00")
+    assert r.merchant == "UPI AL SABA RESTAURANT"
+    assert r.txn_date == date(2026, 12, 13)
+
+
+def test_yes_bank_forex_spend_without_time():
+    sms = (
+        "USD 10.78 spent on YES BANK Card X6109 @COMMANDCODE.AI 27-12-2026 am. "
+        "Avl Lmt INR 453,433.19. SMS BLKCC 6109 to 9840909000 if not you"
+    )
+    r = parse_sms(sms, "AX-YESBNK-S", datetime(2026, 12, 27, 22, 55))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_last4 == "6109"
+    assert r.amount == Decimal("0.00")
+    assert r.fx_currency == "USD"
+    assert r.fx_amount == Decimal("10.78")
+    assert r.merchant == "COMMANDCODE.AI"
+    assert r.txn_date == date(2026, 12, 27)
+
+
+YES_BANK_STATEMENT_SMS = (
+    "YES BANK Credit Card XX5236 DEC-26 statement: Total due INR 3527.22 "
+    "Min due INR 200.00 Due by 05-JAN-2027. Pay full outstanding including "
+    "decimal value to avoid any penal charges. Pay at "
+    "http://lkx.in/YESBNK/AQzxBSAW3LY View/download: "
+    "http://lkx.in/YESBNK/AQzLYvc16mM Password: DOB in DDMMYYYY"
+)
+
+
+def test_yes_bank_statement_sms_is_bill_not_txn():
+    assert parse_sms(YES_BANK_STATEMENT_SMS, "AD-YESBNK-S", datetime(2026, 12, 17, 21, 3)) is None
+
+
+def test_yes_bank_statement_sms_parses_as_statement_summary():
+    s = parse_statement_sms(
+        YES_BANK_STATEMENT_SMS, "AD-YESBNK-S", datetime(2026, 12, 17, 21, 3)
+    )
+    assert s is not None
+    assert s.total_due == Decimal("3527.22")
+    assert s.min_due == Decimal("200.00")
+    assert s.due_date == date(2027, 1, 5)
+    assert s.last4 == "5236"
+
+
+def test_yes_bank_payment_received_without_card_number():
+    sms = (
+        "An amount of INR 1345.4 received on your YES BANK Credit Card ending "
+        "from UPI RF 308753002817 on 25-12-26. Current Total Amount Due is "
+        "INR 2181.82 and Min Amount Due INR 200 due on 05-01-27. - YES BANK LTD"
+    )
+    r = parse_sms(sms, "AD-YESBNK-S", datetime(2026, 12, 25, 11, 33))
+    assert r is not None
+    assert r.bank == "yes"
+    assert r.account_kind == "cc"
+    assert r.account_last4 == ""
+    assert r.direction == "credit"
+    assert r.txn_type.value == "cc_payment"
+    assert r.amount == Decimal("1345.4")
+    assert r.txn_ref == "308753002817"
+    assert r.txn_date == date(2026, 12, 25)
+    assert r.cc_total_due == Decimal("2181.82")
+    assert r.cc_min_due == Decimal("200")
+    assert r.cc_due_date == date(2027, 1, 5)
+
+
+def test_yes_bank_payment_received_with_card_number():
+    sms = (
+        "An amount of INR 500 received on your YES BANK Credit Card ending 6109 "
+        "from UPI RF 308753002817 on 25-12-26."
+    )
+    r = parse_sms(sms, "AD-YESBNK-S", datetime(2026, 12, 25, 11, 33))
+    assert r is not None
+    assert r.account_last4 == "6109"
+    assert r.amount == Decimal("500")
+
+
+# ── Federal Bank OneCard (VA-FEDONE-S) additional shapes ─────────────────────
+
+def test_onecard_old_bill_reminder_is_statement_summary():
+    sms = (
+        "Hi, Hope you love using your Federal One Credit Card! Your June-2026 bill "
+        "of Rs.722.00 is ready. Please pay by 01 Jul, 2026 through the OneCard app. "
+        "View statement: 1crd.in/OneCrd/bill"
+    )
+    assert parse_sms(sms, "VA-FEDONE-S", datetime(2026, 6, 14, 17, 46)) is None
+    s = parse_statement_sms(sms, "VA-FEDONE-S", datetime(2026, 6, 14, 17, 46))
+    assert s is not None
+    assert s.total_due == Decimal("722.00")
+    assert s.due_date == date(2026, 7, 1)
+    assert s.last4 is None
+
+
+def test_onecard_youve_paid_spend_sms():
+    sms = (
+        "You've paid Rs. 100.17 at Openai *chatgpt Subscr with your Federal Bank "
+        "One Credit Card xxXX3290 and earned reward points. To dispute, click: "
+        "https://1crd.in/OneCrd/HQL"
+    )
+    r = parse_sms(sms, "VA-FEDONE-S", datetime(2026, 12, 16, 3, 31))
+    assert r is not None
+    assert r.bank == "federal"
+    assert r.account_kind == "cc"
+    assert r.account_last4 == "3290"
+    assert r.direction == "debit"
+    assert r.amount == Decimal("100.17")
+    assert r.merchant == "Openai *chatgpt Subscr"

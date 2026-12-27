@@ -61,6 +61,11 @@ class ParsedSMS:
     # the alert itself carried an INR figure), and the statement settles the INR.
     fx_currency: str | None = None
     fx_amount: Decimal | None = None
+    # Optional post-payment CC bill hints carried by some payment-received SMS
+    # (YES BANK). Used only to identify the card when the SMS omits its last4.
+    cc_total_due: Decimal | None = None
+    cc_min_due: Decimal | None = None
+    cc_due_date: date | None = None
 
 
 def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
@@ -90,7 +95,7 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_airtel_wallet(raw, received_at)
     elif "yesbnk" in s or "yesbk" in s or "yesbank" in s:
         result = _parse_yes(raw, received_at)
-    elif "onecrd" in s or "fedbnk" in s:
+    elif "onecrd" in s or "fedbnk" in s or "fedone" in s:
         result = _parse_federal_onecard(raw, received_at)
     else:
         result = None
@@ -679,7 +684,11 @@ def parse_statement_sms(raw: str, sender: str, received_at: datetime) -> Stateme
         return _parse_axis_statement_sms(raw, received_at)
     if "icici" in s:
         return _parse_icici_statement_sms(raw, received_at)
-    if "federal bank" in raw.lower() and "one credit card" in raw.lower():
+    if "yesbnk" in s or "yesbk" in s or "yesbank" in s:
+        return _parse_yes_statement_sms(raw, received_at)
+    if "fedone" in s or "onecrd" in s or (
+        "one credit card" in raw.lower() and "bill" in raw.lower()
+    ):
         return _parse_federal_onecard_statement_sms(raw)
     return None
 
@@ -718,6 +727,35 @@ def _parse_federal_onecard_statement_sms(raw: str) -> StatementSummary | None:
         r"is\s+ready\.\s*Pay\s+by\s+(\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})",
         t, re.I,
     )
+    if not m:
+        # Older wording —
+        # "Hi, Hope you love using your Federal One Credit Card! Your June-2026
+        #  bill of Rs.722.00 is ready. Please pay by 01 Jul, 2026 through the
+        #  OneCard app. View statement: 1crd.in/OneCrd/bill"
+        # No card number in the text; the resolver falls back to the person's
+        # sole Federal Bank credit card.
+        m = re.search(
+            r"One\s+Credit\s+Card!?\s+Your\s+([A-Za-z]+-\d{4})\s+bill\s+of\s+(?:INR|Rs\.?)\s*"
+            r"([\d,]+(?:\.\d+)?)\s+is\s+ready\.\s*(?:Please\s+)?[Pp]ay\s+by\s+"
+            r"(\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})",
+            t, re.I,
+        )
+        if not m:
+            return None
+        total = _amt(m[2])
+        if total is None:
+            return None
+        try:
+            due_date = datetime.strptime(m[3].replace(",", "").strip(), "%d %b %Y").date()
+        except ValueError:
+            return None
+        return StatementSummary(
+            total_due=total,
+            min_due=None,
+            due_date=due_date,
+            statement_period="",
+            last4=None,
+        )
     if not m:
         return None
     total = _amt(m[1])
@@ -1021,9 +1059,11 @@ def _parse_yes(raw: str, received_at: datetime) -> ParsedSMS | None:
     # 1. CC spend (INR or Forex) —
     #    "INR 230.00 spent on YES BANK Card X5236 @UPI_VALUE MART SUPER M 18-10-2026 11:00:17 am. Avl Lmt INR 456,547.77..."
     #    "USD 1.36 spent on YES BANK Card X6109 @COMMANDCODE.AI 04-12-2026 07:37:44 am. Avl Lmt INR 458,103.00..."
+    #    The HH:MM:SS time is optional — newer alerts read
+    #    "... @UPI AL SABA RESTAURANT 13-12-2026 pm. Avl Lmt INR ..." with no time.
     m = re.search(
         r"\b([A-Z]{3})\s+([\d,]+(?:\.\d+)?)\s+spent on YES BANK Card\s+X?(\d{4})\s+"
-        r"@(.+?)\s+(\d{2}-\d{2}-\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?",
+        r"@(.+?)\s+(\d{2}-\d{2}-\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:am|pm)?",
         t, re.I,
     )
     if m:
@@ -1070,7 +1110,70 @@ def _parse_yes(raw: str, received_at: datetime) -> ParsedSMS | None:
                 description_raw=raw,
             )
 
+    # 3. Payment received — newer wording. The card number after "ending" is
+    #    often missing in real alerts, so it's optional:
+    #    "An amount of INR 1345.4 received on your YES BANK Credit Card ending
+    #     5236 from UPI RF 308753002817 on 25-12-26. Current Total Amount Due
+    #     is INR 2181.82 and Min Amount Due INR 200 due on 05-01-27. - YES BANK LTD"
+    m = re.search(
+        r"An\s+amount\s+of\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+received\s+on\s+your\s+"
+        r"YES\s+BANK\s+Credit\s+Card\s+ending(?:\s+(\d{4}))?\s+from\s+UPI\s+RF\s+(\d+)\s+"
+        r"on\s+(\d{2}-\d{2}-\d{2})",
+        t, re.I,
+    )
+    if m:
+        a = _amt(m[1])
+        if a and a > 0:
+            outcome = re.search(
+                r"Current\s+Total\s+Amount\s+Due\s+is\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+"
+                r"and\s+Min(?:imum)?\s+Amount\s+Due\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+"
+                r"due\s+on\s+(\d{2}-\d{2}-\d{2})",
+                t, re.I,
+            )
+            return ParsedSMS(
+                amount=a,
+                txn_type=TxnType.cc_payment,
+                direction="credit",
+                txn_date=_date(m[4], received_at),
+                account_last4=m[2] or "",
+                account_kind="cc",
+                bank="yes",
+                merchant=None,
+                txn_ref=m[3],
+                description_raw=raw,
+                cc_total_due=_amt(outcome[1]) if outcome else None,
+                cc_min_due=_amt(outcome[2]) if outcome else None,
+                cc_due_date=_date(outcome[3], received_at) if outcome else None,
+            )
+
     return None
+
+
+# ── YES BANK CC statement SMS ────────────────────────────────────────────────
+
+def _parse_yes_statement_sms(raw: str, received_at: datetime) -> StatementSummary | None:
+    t = _normalize(raw)
+    # "YES BANK Credit Card XX5236 DEC-26 statement: Total due INR 3527.22
+    #  Min due INR 200.00 Due by 05-JAN-2027. Pay full outstanding ..."
+    m = re.search(
+        r"YES\s+BANK\s+Credit\s+Card\s*(?:no\.?\s*)?(?:XX|X|\*)?\s*(\d{4})\s+"
+        r"(?:[A-Z]{3}-\d{2}\s+)?statement:\s*Total\s+due\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+"
+        r"(?:Min(?:imum)?\s+(?:due|amount\s+due)\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s*)?"
+        r"Due\s+by\s+(\d{1,2}-[A-Za-z]{3}-\d{4})",
+        t, re.I,
+    )
+    if not m:
+        return None
+    total = _amt(m[2])
+    if total is None:
+        return None
+    return StatementSummary(
+        total_due=total,
+        min_due=_amt(m[3]) if m[3] else None,
+        due_date=_date(m[4], received_at),
+        statement_period="",
+        last4=m[1],
+    )
 
 
 def _parse_federal_onecard(raw: str, received_at: datetime) -> ParsedSMS | None:
@@ -1083,24 +1186,47 @@ def _parse_federal_onecard(raw: str, received_at: datetime) -> ParsedSMS | None:
         r"(?:xx)+(\d{4})\b",
         t, re.I,
     )
-    if not m:
-        return None
-    a = _amt(m[1])
-    if not a:
-        return None
-    merchant = m[2].strip()
-    return ParsedSMS(
-        amount=a,
-        txn_type=_classify(merchant, raw),
-        direction="debit",
-        txn_date=received_at.date(),
-        account_last4=m[3],
-        account_kind="cc",
-        bank="federal",
-        merchant=merchant,
-        txn_ref=None,
-        description_raw=raw,
+    if m:
+        a = _amt(m[1])
+        if a:
+            merchant = m[2].strip()
+            return ParsedSMS(
+                amount=a,
+                txn_type=_classify(merchant, raw),
+                direction="debit",
+                txn_date=received_at.date(),
+                account_last4=m[3],
+                account_kind="cc",
+                bank="federal",
+                merchant=merchant,
+                txn_ref=None,
+                description_raw=raw,
+            )
+
+    # "You've paid Rs. 100.17 at Openai *chatgpt Subscr with your Federal Bank
+    #  One Credit Card xxXX3290 and earned reward points. To dispute, click: ..."
+    m = re.search(
+        r"You'?ve\s+paid\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+at\s+(.+?)\s+with\s+your\s+"
+        r"Federal\s+Bank\s+One\s+Credit\s+Card\s+(?:[Xx]+)(\d{4})\b",
+        t, re.I,
     )
+    if m:
+        a = _amt(m[1])
+        if a:
+            merchant = m[2].strip()
+            return ParsedSMS(
+                amount=a,
+                txn_type=_classify(merchant, raw),
+                direction="debit",
+                txn_date=received_at.date(),
+                account_last4=m[3],
+                account_kind="cc",
+                bank="federal",
+                merchant=merchant,
+                txn_ref=None,
+                description_raw=raw,
+            )
+    return None
 
 
 # ── Axios rules fallback ──────────────────────────────────────────────────────
