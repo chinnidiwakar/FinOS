@@ -562,3 +562,26 @@ def test_generic_fallback_parses_sbi_debit():
 def test_generic_fallback_ignores_promotional_sms():
     sms = "Get Rs 500 cashback when you spend on your SBI credit card this month. T&C apply."
     assert parse_sms(sms, "AD-SBIINB-S", datetime(2026, 12, 24, 13, 0, 0)) is None
+
+
+# ── Axis payment-reminder SMS (bill, not a transaction) ──────────────────────
+
+AXIS_PAYMENT_REMINDER_SMS = (
+    "Payment of INR 3384.93 for Axis Bank Credit Card no. XX0763 is due on "
+    "01-01-27 with minimum amount due of INR 100. Ignore if paid."
+)
+
+
+def test_axis_payment_reminder_is_not_a_transaction():
+    assert parse_sms(AXIS_PAYMENT_REMINDER_SMS, "AD-AXISBK-S", datetime(2026, 12, 25, 18, 23)) is None
+
+
+def test_axis_payment_reminder_parses_as_statement_summary():
+    s = parse_statement_sms(
+        AXIS_PAYMENT_REMINDER_SMS, "AD-AXISBK-S", datetime(2026, 12, 25, 18, 23)
+    )
+    assert s is not None
+    assert s.total_due == Decimal("3384.93")
+    assert s.min_due == Decimal("100")
+    assert s.due_date == date(2027, 1, 1)
+    assert s.last4 == "0763"

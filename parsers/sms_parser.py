@@ -780,18 +780,41 @@ def _parse_axis_statement_sms(raw: str, received_at: datetime) -> StatementSumma
         r"Min amt due:\s*INR\s*(?:Dr\.\s*)?([\d,]+(?:\.\d+)?)",
         t, re.I,
     )
-    if not m:
-        return None
-    total = _amt(m[3])
-    if total is None:
-        return None
-    return StatementSummary(
-        total_due=total,
-        min_due=_amt(m[4]),
-        due_date=_date(m[2], received_at),
-        statement_period="",
-        last4=m[1],
+    if m:
+        total = _amt(m[3])
+        if total is None:
+            return None
+        return StatementSummary(
+            total_due=total,
+            min_due=_amt(m[4]),
+            due_date=_date(m[2], received_at),
+            statement_period="",
+            last4=m[1],
+        )
+
+    # Payment reminder (not the statement-generated alert) —
+    #   "Payment of INR 3384.93 for Axis Bank Credit Card no. XX0763 is due on
+    #    01-01-27 with minimum amount due of INR 100. Ignore if paid."
+    # Carries the same bill fields, so it feeds the same CC bill upsert/reconcile.
+    m = re.search(
+        r"Payment\s+of\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s+for\s+(?:your\s+)?Axis\s+Bank\s+"
+        r"Credit\s+Card\s*(?:no\.?|number)?\s*[Xx]*(\d{4})\s+is\s+due\s+(?:on|by)\s+([^\s.]+)"
+        r"(?:\s+with\s+minimum\s+amount\s+due\s+of\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?))?",
+        t, re.I,
     )
+    if m:
+        total = _amt(m[1])
+        if total is None:
+            return None
+        return StatementSummary(
+            total_due=total,
+            min_due=_amt(m[4]) if m[4] else None,
+            due_date=_date(m[3], received_at),
+            statement_period="",
+            last4=m[2],
+        )
+
+    return None
 
 
 # ── Kotak Bank ────────────────────────────────────────────────────────────────
