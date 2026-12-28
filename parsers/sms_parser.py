@@ -669,6 +669,74 @@ def _parse_icici(raw: str, received_at: datetime) -> ParsedSMS | None:
     return None
 
 
+# ── Utility bill notifications (APEPDCL "Eastern Power" app, etc.) ────────────
+# These arrive as Android app notifications, not SMS or email. The Android
+# NotificationListenerService forwards the notification's title+text to
+# POST /v1/ingest/sms with sender="APEPDCL"; this parser turns it into a
+# UtilityBillNotice for upsert_bill(kind="utility").
+
+@dataclass
+class UtilityBillNotice:
+    biller: str
+    category: str
+    account_ref: str
+    amount: Decimal
+    due_date: date
+    period: str | None = None
+
+
+def parse_utility_bill_sms(raw: str, sender: str | None = None) -> UtilityBillNotice | None:
+    """
+    Parse a utility-bill notification text into a UtilityBillNotice.
+    Supports APEPDCL (Eastern Power, Andhra Pradesh) electricity bills:
+      "Electricity Bill for SCNO:112419M025096668 is Generated
+       Dear Consumer, Your Electricity bill for Service Number:112419M025096668
+       for this month(DEC-2026) has been generated. Total due amount Rs.267/-.
+       Please pay by the due date(23-12-2026) to avoid late fees."
+    Returns None unless account, amount and due date all parse.
+    """
+    t = _normalize(raw)
+    lower = t.lower()
+    if "electricity" not in lower or "bill" not in lower:
+        return None
+
+    acct_m = re.search(
+        r"\b(?:SCNO|Service\s+Number)\s*[:\-]?\s*([A-Za-z0-9]{6,})",
+        t, re.I,
+    )
+    amt_m = re.search(
+        r"Total\s+due\s+amount\s*(?:Rs\.?|INR)?\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    due_m = re.search(
+        r"due\s+date\s*\(\s*(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s*\)",
+        t, re.I,
+    )
+    if not (acct_m and amt_m and due_m):
+        return None
+
+    amount = _amt(amt_m[1])
+    if amount is None:
+        return None
+    try:
+        due_date = date(int(due_m[3]), int(due_m[2]), int(due_m[1]))
+    except ValueError:
+        return None
+
+    period_m = re.search(
+        r"for\s+this\s+month\s*\(\s*([A-Za-z]{3}-\d{4})\s*\)",
+        t, re.I,
+    )
+    return UtilityBillNotice(
+        biller="APEPDCL",
+        category="electricity",
+        account_ref=acct_m[1].upper(),
+        amount=amount,
+        due_date=due_date,
+        period=period_m[1].upper() if period_m else None,
+    )
+
+
 # ── CC statement-generated SMS (bill reminders, not transactions) ─────────────
 # Separate from parse_sms()/ParsedSMS: these carry a billing summary (total/min
 # due, due date), not a single transaction, so they feed StatementSummary →
