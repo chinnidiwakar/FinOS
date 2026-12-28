@@ -1,7 +1,22 @@
 # FinOS Roadmap
 
 Living tracker. Update this file whenever a task is completed or added.
-Last updated: 2026-08-12
+Last updated: 2026-12-28
+
+> **Client note (Dec 2026):** The active clients are **FinSureUI** (React + Vite + Tailwind) and **FinSureMobile** (native Android, Kotlin + Jetpack Compose). The legacy `FinOS/web/` (Next.js) and `FinOS/android-app/` (KMP) trees are planned for retirement (owner decision, 2026-12-21) and receive no new features.
+
+---
+
+## December 2026 — recent shipped work
+
+- **Forex transactions** — typed `fx_currency` / `fx_amount` / `fx_inr_amount` fields with statement settlement (migration `0034`), UI `TxnAmount` and mobile parity.
+- **Insurance** — LIC and HDFC ERGO PDF parsers, policy/document verification endpoints, premium reconciliation, dashboard and policy detail screens in both clients.
+- **Investment connectors** — Groww, MFCentral and Zerodha Kite (OAuth + `finsure://connections` mobile deep-link callback); Google/Gmail per-profile OAuth connections.
+- **Budgets, goals, tags, splits & attachments** — migrations `0035`/`0036` with API routes; budgets/goals widgets, transaction splits, tags, attachments, Sankey cashflow and account sparklines in the clients.
+- **Security & admin** — TOTP MFA, invite codes + signup kill-switch, full ZIP backup export/idempotent import, duplicate-merge review queue, category-rule dry-run preview, loans/EMI, retirement planner, Web Push.
+- **SMS & email ingestion hardening** — ICICI/YES BANK/OneCard/Axis SMS parsers, default SMS sender-rule self-healing, JobScheduler retry queue + SMS Activity Log, Gmail 404/transient-DNS handling, IDBI statement + blank-error fixes.
+- **FinSureMobile** — native Compose tablet/foldable UI (adaptive rail, master-detail, two-column layouts, adaptive dialogs, hinge spacing), Glass HUD navigation, fail-safe privacy blur, smooth trend-colored net-worth sparkline; Play closed-testing tablet availability fixed (`telephony`/`fingerprint` declared `required=false`, versionCode 6).
+- **FinSureUI** — responsive/adaptive tablet/foldable layout branch (`feat/adaptive-web-ui`) pending real-data evaluation before merge.
 
 ---
 
@@ -12,7 +27,8 @@ Last updated: 2026-08-12
 - [x] Dev setup script (`make setup`, Colima support)
 - [x] Postgres 16 + core schema migrations (9 tables, 5 analytical views)
 - [x] FastAPI skeleton + APScheduler + Redis ingestion queue
-- [x] Next.js 15 web app (shadcn/ui, Tailwind, Recharts)
+- [x] Web client — originally Next.js 15 (`FinOS/web/`, legacy); now **FinSureUI** (React + Vite + Tailwind + Recharts)
+- [x] Native Android client — **FinSureMobile** (Kotlin, Jetpack Compose, Hilt, Retrofit)
 - [x] Local venv + TypeScript type checking in CI
 
 ### Parsers ✅ / ❌
@@ -36,8 +52,8 @@ Last updated: 2026-08-12
 - [x] Android app login screen (`POST /v1/auth/login` → fetches and stores the per-user SMS token; old hardcoded build-time key removed) + bottom-nav tabs (Web App WebView w/ cookie SSO, SMS Monitor, Info Tracker, Settings/Log out)
 - [x] Gmail email ingest (APScheduler 5 min, HDFC CC UPI + Axis CC/savings/NEFT, `email_messages` idempotency table, Tier-1 extended to email source)
 - [x] Per-profile connections (Connections page, OAuth connectors): each profile connects its own Google account, encrypted tokens, auto-sync toggle, generic provider registry (migration 0008)
-- [ ] Connect Gmail via Connections page on VPS (register Web OAuth client + redirect URIs, set `GOOGLE_OAUTH_*` / `PUBLIC_BASE_URL`, run `scripts/seed_gmail_connection.py`)
-- [ ] Statement PDF email attachments (Phase 2 — skeleton ready)
+- [x] Connect Gmail via Connections page on VPS (register Web OAuth client + redirect URIs, set `GOOGLE_OAUTH_*` / `PUBLIC_BASE_URL`; per-profile OAuth connections with encrypted tokens)
+- [x] Statement PDF email attachments (per-message attachment ingest with password candidate retries, per-holding overrides)
 - [x] Utility bill notification emails (electricity, gas via Amazon Pay/Bharat Connect; Wi-Fi + mobile via Airtel) → `kind="utility"` bills, auto-settled from Amazon Pay's own payment-confirmation email (`parsers/bill_email_parser.py`, `docs/ctx/bills.md`)
 - [x] `/bills` page: a top-level "Due" section (any open bill, any category) separate from per-category history sections (Credit Cards/Electricity/Gas/Internet/Mobile/Subscriptions) + settlement-provenance label (`paid_via`) — `bills.category` migration `0025`; Paid/Dismiss actions only ever show on still-open bills
 
@@ -76,9 +92,9 @@ Last updated: 2026-08-12
 - [x] Groww MCP → equity stocks (34) + ETFs (2)
 - [x] IndMoney MCP → mutual funds (12 funds, Equity/Liquid/Gold)
 - [x] IndMoney MCP → US stocks (NVDA, TSLA, AAPL, AMZN, META)
-- [ ] Groww MCP → mutual funds (Groww MCP doesn't support; use IndMoney)
+- [ ] Groww MCP → mutual funds (Groww MCP doesn't support; use MFCentral partner sync / IndMoney)
 - [x] IndMoney MCP → NPS (₹2.03L, +33.5%). EPF empty in account.
-- [ ] Automated daily sync (currently manual — ask Claude to sync)
+- [x] Automated daily sync (IndMoney MCP OAuth job; Groww via connector sync; MFCentral CAS connector)
 
 ### Holdings & Valuations ❌
 - [x] Net worth trend page (area chart on Investments page)
@@ -93,8 +109,8 @@ Last updated: 2026-08-12
 
 - [ ] Read-only SQL agent (natural language → SQL → result)
 - [ ] Spending leak detector (recurring charges you forgot about)
-- [ ] Goal tracker (e.g. save ₹X by date Y)
-- [ ] Financial advisor (monthly summary, insights, suggestions)
+- [x] Goal tracker (goals + account pledges, budgets, recurring price-change alerts)
+- [ ] Financial advisor (monthly summary, insights, suggestions) — retirement projection, loans/EMI summary and insights feed exist; advisor narrative remains
 
 ### MCP server (plan: `docs/plans/mcp-server.md`) — Phase 0 ✅ / Phase 1 ✅
 - [x] Phase 0 — local stdio MCP server (2026-07-11): per-person `mcp_token`
@@ -110,7 +126,9 @@ Last updated: 2026-08-12
 
 ---
 
-## Phase v4 — Mobile: Kotlin Multiplatform (Android + iOS)
+## Phase v4 — Mobile: Kotlin Multiplatform (Android + iOS) — **legacy, superseded**
+
+> **Superseded (Dec 2026):** The active mobile client is **FinSureMobile** (`FinSureMobile/`, native Android Jetpack Compose). The legacy `FinOS/android-app/` KMP tree below is planned for retirement along with `FinOS/web/` — kept here for history only; no new features.
 
 Replaces `android-app/FinanceTracker/`'s WebView-embedded dashboard with a native
 Compose Multiplatform app shared across Android and iOS. Incremental rollout —
@@ -175,7 +193,8 @@ Full gap catalog and phasing live in the plan doc — read it before picking up 
 - [ ] B4 notification digest (ntfy/Telegram)
 - [ ] C2 valuation-staleness job · C3 CAMS daily MF loop · C4 Scapia password / Form 16
 - [x] U-B (partial): category color map — shared `docs/design/category-colors.json` token, retires the drifting `CAT_COLORS`/`CAT_HEX` web duplicates + adds the mapping to mobile for the first time (2026-08-12, see `docs/plans/design-system.md`)
-- [ ] U-B (remaining): Cmd+K palette, bulk actions, manual txn entry
+- [x] U-B (partial): manual transaction entry (add/edit/delete on web and mobile)
+- [ ] U-B (remaining): Cmd+K palette, bulk actions
 
 ### Shared design system (plan: `docs/plans/design-system.md`) ✅ v1 shipped 2026-08-12
 - [x] Token spec (`docs/design/tokens.md`) — spacing/elevation/motion/typography scales + category-color map, shared by web `tailwind.config.ts` and mobile `ui/theme/*.kt`
@@ -191,7 +210,7 @@ Full gap catalog and phasing live in the plan doc — read it before picking up 
 ## Bugs & Polish
 
 - [x] Gemini model fallback: auto-detects from candidate list, caches result — add fallback model detection
-- [ ] LLM batch size is 80; very large portfolios need pagination loop (auto-loop until 0 uncategorized)
+- [x] LLM batch size is 80 — nightly auto-categorization now loops bounded batches until 0 uncategorized
 - [ ] HDFC PDF is password-protected + broken text rendering — TXT-only for now; revisit
 - [ ] Axis CC PDF password format (filename as password) — document clearly
 - [ ] `portfolio_xirr` from Groww is null — not shown anywhere yet
