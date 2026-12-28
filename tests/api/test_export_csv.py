@@ -13,6 +13,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.models.holdings import Holding
 from api.models.persons import Person
@@ -34,7 +35,7 @@ async def _make_account(db_session):
 
 
 @pytest.mark.asyncio
-async def test_export_excludes_cc_payment_ack(db_session):
+async def test_export_excludes_cc_payment_ack(db_session, monkeypatch):
     person, holding = await _make_account(db_session)
     db_session.add_all([
         Transaction(
@@ -55,6 +56,10 @@ async def test_export_excludes_cc_payment_ack(db_session):
     ])
     await db_session.commit()
 
+    monkeypatch.setattr(
+        "api.routes.v1.transactions.AsyncSessionLocal",
+        async_sessionmaker(db_session.bind, expire_on_commit=False),
+    )
     resp = await export_csv(
         db_session, person.id,
         account_id=None, from_date=None, to_date=None, search=None, needs_review=False,
@@ -67,7 +72,7 @@ async def test_export_excludes_cc_payment_ack(db_session):
 
 
 @pytest.mark.asyncio
-async def test_export_neutralises_csv_formula_injection(db_session):
+async def test_export_neutralises_csv_formula_injection(db_session, monkeypatch):
     """A description beginning with = + - @ (or tab/CR) must not become a live
     spreadsheet formula when the CSV is opened in Excel/Sheets."""
     person, holding = await _make_account(db_session)
@@ -79,6 +84,10 @@ async def test_export_neutralises_csv_formula_injection(db_session):
     ))
     await db_session.commit()
 
+    monkeypatch.setattr(
+        "api.routes.v1.transactions.AsyncSessionLocal",
+        async_sessionmaker(db_session.bind, expire_on_commit=False),
+    )
     resp = await export_csv(
         db_session, person.id,
         account_id=None, from_date=None, to_date=None, search=None, needs_review=False,

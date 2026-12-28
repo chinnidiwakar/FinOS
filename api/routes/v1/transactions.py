@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, delete as sa_delete, func, or_, select, update as sa_update
 
+from api.core.database import AsyncSessionLocal
 from api.core.deps import DB, PersonID
 from api.models.bills import Bill
 from api.models.holdings import Holding, HoldingFlow
@@ -214,30 +215,39 @@ async def export_csv(
         q = q.where(_NEEDS_REVIEW)
     q = q.order_by(Transaction.txn_date.desc())
 
-    rows = (await db.execute(q)).all()
+    async def csv_rows():
+        # FastAPI 0.115 closes dependency sessions before the response streams.
+        async with AsyncSessionLocal() as session:
+            result = await session.stream(q.execution_options(yield_per=500))
+            try:
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow([
+                    "Date", "Account", "Description", "Category", "User Category",
+                    "Amount", "Type", "Reference Hash",
+                ])
+                yield buf.getvalue()
+                async for batch in result.partitions(500):
+                    for txn, account_name in batch:
+                        buf.seek(0)
+                        buf.truncate(0)
+                        writer.writerow([
+                            txn.txn_date,
+                            _csv_cell(account_name),
+                            _csv_cell(txn.description_raw),
+                            _csv_cell(txn.category or ""),
+                            _csv_cell(txn.user_category or ""),
+                            txn.amount,
+                            txn.txn_type.value,
+                            txn.source_row_hash[:12],
+                        ])
+                        yield buf.getvalue()
+            finally:
+                await result.close()
 
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow([
-        "Date", "Account", "Description", "Category", "User Category",
-        "Amount", "Type", "Reference Hash",
-    ])
-    for txn, account_name in rows:
-        writer.writerow([
-            txn.txn_date,
-            _csv_cell(account_name),
-            _csv_cell(txn.description_raw),
-            _csv_cell(txn.category or ""),
-            _csv_cell(txn.user_category or ""),
-            txn.amount,
-            txn.txn_type.value,
-            txn.source_row_hash[:12],
-        ])
-
-    buf.seek(0)
     filename = f"finos_transactions_{from_date or 'all'}_{to_date or 'all'}.csv"
     return StreamingResponse(
-        iter([buf.getvalue()]),
+        csv_rows(),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
