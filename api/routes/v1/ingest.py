@@ -84,12 +84,7 @@ from api.repos import sms_sender_rules as sms_sender_rules_repo
 from api.repos.bills import upsert_bill
 from api.repos.holdings import adjust_wallet_balance, upsert_holding_valuation
 from parsers.email_parser import NO_ACCOUNT_SENTINEL
-from parsers.sms_parser import (
-    parse_balance_sms,
-    parse_sms,
-    parse_statement_sms,
-    parse_utility_bill_sms,
-)
+from parsers.sms_parser import parse_balance_sms, parse_sms, parse_statement_sms
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -257,26 +252,6 @@ async def _upsert_cc_statement_bill_from_sms(
         logger.exception("ingest/sms: bill reconciliation failed for %s (non-fatal)", biller)
 
 
-async def _upsert_utility_bill_from_sms(
-    db: DB, person_id: UUID, notice,
-) -> None:
-    """Upsert a utility bill from an app-notification-derived UtilityBillNotice."""
-    biller = f"{notice.biller} ••{notice.account_ref}"
-    await upsert_bill(
-        db,
-        person_id=person_id,
-        kind="utility",
-        biller=biller,
-        due_date=notice.due_date,
-        amount_due=notice.amount,
-        statement_period=notice.period,
-        source="sms",
-        source_ref=f"notification:{notice.account_ref}",
-        category=notice.category,
-    )
-    await db.commit()
-
-
 async def _resolve_parsed_account(
     db: DB, person_id: UUID | None, parsed,
 ) -> UUID | None:
@@ -429,13 +404,6 @@ async def _replay_sms_payload(
         await db.commit()
         return "reconciled"
 
-    utility = parse_utility_bill_sms(raw, sender)
-    if utility is not None:
-        if last4_filter and utility.account_ref != last4_filter:
-            return None
-        await _upsert_utility_bill_from_sms(db, person_id, utility)
-        return "bill_created"
-
     return "skipped"
 
 
@@ -552,33 +520,6 @@ async def ingest_sms(
                 received_at=received_at,
             )
             return SMSIngestResponse(status="reconciled")
-
-        try:
-            utility = parse_utility_bill_sms(body.body, body.sender)
-        except Exception:
-            logger.exception("ingest/sms: utility bill parser failed for sender=%s", body.sender)
-            utility = None
-        if utility is not None and token_person_id is not None:
-            await _upsert_utility_bill_from_sms(db, token_person_id, utility)
-            try:
-                await reconcile_bills(db, token_person_id)
-            except Exception:
-                logger.exception(
-                    "ingest/sms: bill reconciliation failed for %s (non-fatal)",
-                    utility.account_ref,
-                )
-            await record_event(
-                db,
-                channel="sms",
-                status="bill_created",
-                person_id=token_person_id,
-                sender=body.sender,
-                bank="apepdcl",
-                last4=utility.account_ref,
-                amount=utility.amount,
-                received_at=received_at,
-            )
-            return SMSIngestResponse(status="bill_created")
 
         logger.debug("ingest/sms: skipped non-transaction from %s", body.sender)
         await record_event(
