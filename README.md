@@ -4,7 +4,7 @@ A self-hosted personal finance system built for how money actually moves in
 India: bank SMS alerts, statement emails, and PDF/CSV/XLSX statements all feed
 one reconciled ledger, alongside investments across every major asset class.
 
-**Source of truth:** PostgreSQL. **Active clients:** [**FinSureUI**](https://github.com/chinnidiwakar/FinSure-UI) (React/Vite web app), [**FinSureMobile**](https://github.com/chinnidiwakar/FinSureMobile) (Android Compose client), and a read-only MCP server for AI-agent access. *(Legacy `web/` and `android-app/` remain in this repo temporarily and are planned for retirement.)*
+**Source of truth:** PostgreSQL. **Active clients:** [**FinSureUI**](https://github.com/chinnidiwakar/FinSure-UI) (React/Vite web app) and [**FinSureMobile**](https://github.com/chinnidiwakar/FinSureMobile) (Android Compose client), plus the read-only MCP server for AI-agent access in this repo.
 
 ---
 
@@ -58,7 +58,7 @@ one reconciled ledger, alongside investments across every major asset class.
                  ▼
       ┌──────────┴──────────┐
       ▼                     ▼
-[Next.js Web]      [KMP Mobile: Android/iOS]
+[FinSureUI web]     [FinSureMobile Android]
       │
       ▼
 [MCP Server] ← read-only agent access
@@ -71,8 +71,8 @@ one reconciled ledger, alongside investments across every major asset class.
 | Database | PostgreSQL 16 + pgcrypto |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2, Pydantic v2 |
 | Migrations | Alembic |
-| Web | Next.js 15 (App Router), TypeScript, Tailwind, shadcn/ui, Recharts |
-| Mobile | Kotlin Multiplatform + Compose Multiplatform (Android, iOS) |
+| Web client | FinSureUI — React 18, TypeScript, Vite, Tailwind (separate repo) |
+| Mobile client | FinSureMobile — Kotlin, Jetpack Compose, Hilt, Retrofit (separate repo) |
 | Cache / Queue | Redis 7 |
 | Auth | Argon2id passwords + Redis sessions (24h idle / 30-day absolute) |
 | Categorization | Rule engine + LLM fallback (batched, cheap model) |
@@ -110,8 +110,6 @@ finos/
 │   └── mfcentral_sync.py     MFCentral → mutual fund holdings
 │
 ├── migrations/              Alembic migrations
-├── web/                     Next.js 15 frontend (App Router)
-├── android-app/finos-kmp/   Kotlin Multiplatform mobile app (Android + iOS)
 ├── scripts/                 CLI tools (seeding, validation, one-off backfills)
 ├── tests/                   pytest + golden-file parser tests
 ├── infra/
@@ -150,10 +148,9 @@ finos/
 ## Getting Started
 
 ### Prerequisites
-- [mise](https://mise.jdx.dev/) (manages Python 3.12 + Node 20)
+- [mise](https://mise.jdx.dev/) (manages Python 3.12)
 - Docker (or [Colima](https://github.com/abiosoft/colima) for macOS)
 - Homebrew (macOS — `dev_setup.sh` uses it to install `mise`/Docker if missing)
-- For the Android app: JDK 21 + Android Studio (or the command-line SDK tools)
 
 ### 1. Local setup — quick path (macOS)
 ```bash
@@ -161,7 +158,7 @@ git clone <this-repo-url>
 cd finos
 bash scripts/dev_setup.sh   # or: make setup
 ```
-This installs Python/Node via `mise`, creates `.venv`, installs API + web
+This installs Python via `mise`, creates `.venv`, installs API + parser
 deps, writes dev-only `.env` files (placeholder secrets, not for anything
 public-facing), starts Postgres + Redis in Docker, runs migrations, and seeds
 category rules. Safe to re-run after a `git pull`.
@@ -171,15 +168,12 @@ Do this instead of the script on Linux, or if you want to see what each step
 does:
 ```bash
 # a. Toolchain
-mise trust && mise install                # Python 3.12 + Node 20
+mise trust && mise install                # Python 3.12
 
 # b. Python deps (creates .venv)
 make dev-install
 
-# c. Node deps
-make init-web
-
-# d. Env files — either:
+# c. Env files — either:
 #    - copy infra/compose/.env.example → .env and infra/compose/.env,
 #      filling in your own POSTGRES_PASSWORD/REDIS_PASSWORD/SECRET_KEY/
 #      ENCRYPTION_KEY (DATABASE_URL/REDIS_URL in the root .env should point
@@ -187,25 +181,26 @@ make init-web
 #    - use encrypted secrets end-to-end:
 make secrets-init && make secrets-edit && make decrypt
 
-# e. Postgres + Redis (Docker)
+# d. Postgres + Redis (Docker)
 make dev-db
 
-# f. Migrate + seed category rules
+# e. Migrate + seed category rules
 PYTHONPATH=. .venv/bin/alembic upgrade head
 PYTHONPATH=. .venv/bin/python scripts/seed_categories.py
 
-# g. (Optional) seed the fictional demo account/data
+# f. (Optional) seed the fictional demo account/data
 export $(grep -v '^#' .env | xargs)
 PYTHONPATH=. .venv/bin/python scripts/seed_demo_user.py
 ```
 
-### 3. Running the app locally
+### 3. Running the API locally
 ```bash
-make dev-api    # FastAPI on http://127.0.0.1:8000  (terminal 1)
-make dev-web    # Next.js on  http://127.0.0.1:3000  (terminal 2)
+make dev-api    # FastAPI on http://127.0.0.1:8000
 ```
-Open `http://127.0.0.1:3000`. On first visit you'll be prompted to set a
-password for your profile (or log in with the demo account from step 2g).
+Run the [FinSureUI](https://github.com/chinnidiwakar/FinSure-UI) web client
+separately and point it at `http://127.0.0.1:8000` (via `VITE_FINOS_TARGET` or
+the Login screen). On first visit you'll be prompted to set a password for
+your profile (or log in with the demo account from step 2f).
 
 ### Uploading statements
 1. Go to **Accounts** → add your bank accounts and credit cards
@@ -214,103 +209,48 @@ password for your profile (or log in with the demo account from step 2g).
 
 ### Connecting live sources
 - **Gmail**: Settings → Connections → connect Google, then statement/bill
-  emails are ingested automatically. For local dev you need your own Google
-  OAuth "Web application" client with `http://localhost:3000/api/v1/connections/google/callback`
-  registered as an authorized redirect URI (`GOOGLE_OAUTH_CLIENT_ID`/`_SECRET`
-  in `.env`; see `docs/ctx/connections.md`).
-- **SMS**: install the Android app (below) and grant SMS permission — alerts
+  emails are ingested automatically. Register your FinSureUI deployment's
+  OAuth callback URI on the Google OAuth "Web application" client
+  (`GOOGLE_OAUTH_CLIENT_ID`/`_SECRET` in `.env`; see `docs/ctx/connections.md`).
+- **SMS**: install FinSureMobile (below) and grant SMS permission — alerts
   are parsed and forwarded to `/v1/ingest/sms` in real time.
 - **Investments**: Settings → Connections → connect Groww / MFCentral / IndMoney.
 
-### 4. Mobile app — Android (local build)
-The KMP app lets you configure the backend **Server URL** directly from the
-login screen (tap **Server: … · Change**) or later in **Settings**. By default
-it points at `http://10.0.2.2:8000` (Android emulator → `make dev-api` on your
-host). You can change it at runtime to:
-
-- `http://10.0.2.2:8000` — Android emulator talking to `make dev-api` on your host
-- `http://<your-lan-ip>:8000` — a physical device on the same network
-- `https://your-domain.example` — your self-hosted production instance
-
-To change the compile-time default instead, edit `DEFAULT_SERVER_URL` in
-`android-app/finos-kmp/shared/src/commonMain/kotlin/ai/arunsharma/finance/shared/auth/TokenStore.kt`.
-
-Build & run:
-```bash
-cd android-app/finos-kmp
-./gradlew :androidApp:installDebug   # or open the project in Android Studio
-                                       # and run the `androidApp` configuration
-```
-Then, in the app: grant the SMS permission when prompted, log in, and copy
-your per-profile SMS ingest token from **Settings** in the web app into the
-app's settings screen. Requires JDK 21 (`jvmToolchain(21)` in
-`androidApp/build.gradle.kts`).
-
-Signed release APKs are built automatically by
-`.github/workflows/mobile-release.yml` on every push to `main` that touches
-`android-app/finos-kmp/**`, and published as a GitHub Release — versioned
-from Conventional Commits. To build a signed release yourself, set
-`ANDROID_RELEASE_KEYSTORE_PATH`, `ANDROID_RELEASE_KEYSTORE_PASSWORD`,
-`ANDROID_RELEASE_KEY_ALIAS`, `ANDROID_RELEASE_KEY_PASSWORD` before running
-`./gradlew :androidApp:assembleRelease`.
-
-iOS (`iosApp/`) shares the same KMP core but has no distribution
-certificate/provisioning configured yet — see the Roadmap below.
+### 4. Mobile app — Android
+The active Android client is [**FinSureMobile**](https://github.com/chinnidiwakar/FinSureMobile)
+(Kotlin + Jetpack Compose). Configure the backend **Server URL** from the
+Login screen or later in Settings — for local dev use
+`http://10.0.2.2:8000` (Android emulator → `make dev-api` on your host) or
+`http://<your-lan-ip>:8000` for a physical device on the same network.
 
 ### 5. Deploying to a remote server (VPS)
 Nothing in this repo is wired to a specific host — set `VPS`/`VPS_DIR` (top
 of the `Makefile`) to point at your own server. This assumes a systemd-based
-Linux VPS with Docker + the `docker compose` v2 plugin, and system nginx +
-certbot handling TLS (the `web` container only publishes to
-`127.0.0.1:3002`, never directly to the internet).
+Linux VPS with Docker + the `docker compose` v2 plugin. FinSureUI is deployed
+separately; this stack runs the FinOS backend (`api`, `mcp-oauth`,
+`parser-worker`, `db`, `redis`). Put your own reverse proxy / TLS in front
+of the API as needed.
 
 **One-time setup, on the VPS:**
 ```bash
-# a. Clone the repo where deploys expect it (default /opt/finos)
+# Clone the repo where deploys expect it (default /opt/finos)
 ssh youruser@your-vps-ip
 sudo mkdir -p /opt/finos && sudo chown $USER /opt/finos
 git clone <this-repo-url> /opt/finos && cd /opt/finos
 
-# b. Secrets — generate a real age keypair + encrypted secrets on the VPS
+# Secrets — generate a real age keypair + encrypted secrets on the VPS
 make secrets-init
 make secrets-edit    # fill in real POSTGRES_PASSWORD / REDIS_PASSWORD /
                       # SECRET_KEY / ENCRYPTION_KEY / API keys
 make decrypt          # writes infra/compose/.env
 
-# Deploy-only values the encrypted template doesn't carry — append directly:
-echo "DOMAIN=finos.yourdomain.com" >> infra/compose/.env
-echo "CERTBOT_EMAIL=you@example.com" >> infra/compose/.env
-```
-Back up `~/.config/sops/age/keys.txt` somewhere safe — without it,
-`infra/sops/secrets.yaml` is unrecoverable.
-
-```bash
-# c. Point DNS: an A record for your domain → the VPS's public IP, then wait
-#    for it to propagate before requesting a cert.
-
-# d. System nginx — base a site file on the checked-in template, but point
-#    proxy_pass at the loopback port the web container publishes (3002),
-#    not the Docker-internal `web:3000` hostname the template uses by default:
-sudo cp infra/nginx/default.conf.template /etc/nginx/sites-available/finos.conf
-sudo sed -i "s/\$DOMAIN/finos.yourdomain.com/g; s#http://web:3000#http://127.0.0.1:3002#" \
-  /etc/nginx/sites-available/finos.conf
-sudo ln -s /etc/nginx/sites-available/finos.conf /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-
-# e. TLS — certbot rewrites the nginx config in place and installs a
-#    systemd renewal timer; nothing else to configure.
-sudo certbot --nginx -d finos.yourdomain.com
-
-# f. (Optional) HTTP basic auth in front of your own login — the template
-#    enables it by default:
-sudo apt install -y apache2-utils   # Debian/Ubuntu; dnf install httpd-tools on Fedora/RHEL
-make htpasswd                        # prompts for a username, writes /etc/nginx/.htpasswd
-
-# g. First build + start
+# First build + start
 make prod-build
 make prod-up
 make prod-migrate
 ```
+Back up `~/.config/sops/age/keys.txt` somewhere safe — without it,
+`infra/sops/secrets.yaml` is unrecoverable.
 
 **Every deploy after that — run from your local machine, not the VPS:**
 ```bash
@@ -318,7 +258,6 @@ export VPS=youruser@your-vps-ip
 export VPS_DIR=/opt/finos     # only if you didn't use the default
 
 make deploy-api        # API/parser changes: pull, rebuild api, migrate, replay skipped ingests
-make deploy-web        # Next.js changes: pull, rebuild web
 make deploy-parser     # parser worker changes
 make deploy-mcp-oauth  # MCP OAuth server changes
 make deploy-migrate    # API changes + migrations, no full rebuild
@@ -339,7 +278,7 @@ Claude Code or Claude Desktop can answer questions like *"what did I spend on
 food this month"* or *"what bills are overdue"* directly against your live
 data — no copy-pasting numbers into the chat.
 
-**1. Get your token** — log into the web app → **Settings → MCP Access** →
+**1. Get your token** — log into FinSureUI → **Settings → MCP Access** →
 copy the token (mints automatically on first view). It's a per-person secret;
 treat it like a password.
 
@@ -399,8 +338,8 @@ Investment portfolio across every asset class, net-worth trend, bank-balance rec
 **Phase v3 — Bills & recurring** ✅ Done
 Recurring-series detection with LLM adjudication, bill tracking with auto-reconciliation and due-date reminders.
 
-**Phase v4 — Mobile** 🔧 In progress
-Kotlin Multiplatform rewrite — Android live, iOS sharing the same Compose UI core.
+**Phase v4 — Mobile** ✅ Done
+Native Android client in the separate **FinSureMobile** repo (Kotlin + Jetpack Compose, adaptive phone/tablet UI). The legacy KMP tree was retired in Dec 2026.
 
 **Phase v5 — FinOS Agents** 🔧 Started
 - ✅ MCP server — read-only agent access, local + remote OAuth connector

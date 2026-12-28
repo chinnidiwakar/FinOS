@@ -2,15 +2,9 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml <command>
 # Or via Makefile: make prod-up
 #
-# NOTE: This VPS already has system nginx + certbot managing TLS.
-# System nginx proxies to web on port 3002 (see infra/nginx/default.conf.template).
+# NOTE: FinSureUI is deployed separately. This stack runs only the FinOS
+# backend services (api, mcp-oauth, parser-worker, db, redis).
 
 services:
 
-  # Override: server-side API calls use Docker-internal URL (not host loopback)
-  web:
-    environment:
-      NEXT_PUBLIC_API_URL: http://api:8000
-
-  # No other overrides needed — port 3002 is set in the base compose.
   api: {}

@@ -1,6 +1,5 @@
 [tools]
 python = "3.12"
-node = "20"
 
 [env]
 # Loaded automatically by mise when entering this directory.

@@ -71,26 +71,6 @@ services:
           path: ../../api
           target: /app/api
 
-  # ── Next.js 15 ───────────────────────────────────────────────────────────
-  web:
-    build:
-      context: ../../web
-      dockerfile: ../infra/docker/web.Dockerfile
-      args:
-        NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
-    restart: unless-stopped
-    networks:
-      - internal
-    ports:
-      - "127.0.0.1:3002:3000"
-    environment:
-      API_URL: http://api:8000
-      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
-      MCP_OAUTH_URL: http://mcp-oauth:8010
-    depends_on:
-      - api
-      - mcp-oauth
-
   # ── MCP OAuth server (Phase 1 remote connector, docs/ctx/mcp.md) ─────────
   # Isolated sidecar — the `mcp` SDK's starlette pin conflicts with FastAPI's,
   # so this can't live in the `api` container/venv. Reuses api.repos.* for its

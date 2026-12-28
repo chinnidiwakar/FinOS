@@ -5,19 +5,6 @@ on:
     branches: [main]
 
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      android: ${{ steps.filter.outputs.android }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            android:
-              - 'android-app/finos-kmp/**'
-
   api-tests:
     runs-on: ubuntu-latest
     services:
@@ -109,45 +96,3 @@ jobs:
       # validate-strict) but nothing in CI ever called it.
       - name: Validate schema + data integrity (--strict)
         run: bash scripts/validate.sh --strict --db-url="${DATABASE_URL}"
-
-  web-typecheck:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - run: npm ci
-
-      - name: Type check
-        run: npm run type-check
-
-      - name: Lint
-        run: npm run lint
-
-  android-build:
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: android-app/finos-kmp
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Assemble debug APK + run shared module unit tests
-        run: ./gradlew :androidApp:assembleDebug :shared:testDebugUnitTest

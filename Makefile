@@ -1,8 +1,8 @@
 .PHONY: setup up down build logs ps migrate migrate-down shell-db shell-api \
-        shell-redis decrypt secrets-init secrets-edit test lint init-web \
-        dev-db dev-api dev-web dev-install test-local lint-local \
+        shell-redis decrypt secrets-init secrets-edit test lint \
+        dev-db dev-api dev-install test-local lint-local \
         prod-up prod-down prod-build prod-logs prod-migrate htpasswd \
-        deploy deploy-api deploy-web deploy-parser deploy-migrate deploy-mcp-oauth pull-db \
+        deploy deploy-api deploy-parser deploy-migrate deploy-mcp-oauth pull-db \
         validate validate-schema validate-data dedup-check dedup-fix \
         backfill dedup-cross dedup-cross-fix backfill-txn-types \
         backfill-txn-types-check prod-data-fix prod-data-fix-check
@@ -110,14 +110,6 @@ dev-db:
 dev-api:
 	PYTHONPATH=. .venv/bin/uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
 
-# Run Next.js dev server (hot-reload on :3000)
-dev-web:
-	mise exec -- npm run dev --prefix web
-
-# Full local dev in one shot: DB + API + Web
-# Requires three terminals or use 'make dev-db' then open two more.
-# Run both in separate terminals:  make dev-api  +  make dev-web
-
 # ── Local dev (IDE autocomplete + type checking without Docker) ───────────────
 # Creates .venv using mise-managed Python 3.12 and installs all requirements.
 # Point your IDE's Python interpreter to .venv/bin/python.
@@ -200,12 +192,6 @@ lint:
 lint-local:
 	.venv/bin/ruff check .
 
-# ── Web ───────────────────────────────────────────────────────────────────────
-
-# One-time: bootstrap Next.js deps (run outside Docker)
-init-web:
-	cd web && npm install
-
 # ── Production (VPS) ─────────────────────────────────────────────────────────
 
 prod-up: $(ENV_FILE)
@@ -243,7 +229,6 @@ htpasswd:
 # Secrets stay in $(VPS_DIR)/infra/compose/.env (never in git).
 # Usage:
 #   make deploy-api     — API/parser changes only (fast, ~30s)
-#   make deploy-web     — Next.js changes (slower, ~2-3min for rebuild)
 #   make deploy-parser  — Parser worker changes
 #   make deploy-migrate — API changes + run DB migrations
 #   make deploy         — Rebuild and restart everything
@@ -263,14 +248,11 @@ deploy-api: _git-pull
 	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build api && $(VPS_COMPOSE) up -d api && $(VPS_COMPOSE) exec -T api alembic upgrade head"
 	$(MAKE) backfill
 
-deploy-web: _git-pull
-	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build web && $(VPS_COMPOSE) up -d web"
-
 deploy-parser: _git-pull
 	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build parser-worker && $(VPS_COMPOSE) up -d parser-worker"
 
 deploy-mcp-oauth: _git-pull
-	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build mcp-oauth web && $(VPS_COMPOSE) up -d mcp-oauth web"
+	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build mcp-oauth && $(VPS_COMPOSE) up -d mcp-oauth"
 
 deploy-migrate: _git-pull
 	ssh $(VPS) "cd $(VPS_DIR) && $(VPS_COMPOSE) build api && $(VPS_COMPOSE) up -d api && $(VPS_COMPOSE) exec -T api alembic upgrade head"

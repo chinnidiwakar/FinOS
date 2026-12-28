@@ -1,5 +1,0 @@
-<resources>
-    <style name="Theme.FinosKmp" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFF7F7FB</item>
-    </style>
-</resources>

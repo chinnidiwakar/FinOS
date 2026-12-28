@@ -3,7 +3,7 @@
 Living tracker. Update this file whenever a task is completed or added.
 Last updated: 2026-12-28
 
-> **Client note (Dec 2026):** The active clients are **FinSureUI** (React + Vite + Tailwind) and **FinSureMobile** (native Android, Kotlin + Jetpack Compose). The legacy `FinOS/web/` (Next.js) and `FinOS/android-app/` (KMP) trees are planned for retirement (owner decision, 2026-12-21) and receive no new features.
+> **Client note (Dec 2026):** The active clients are **FinSureUI** (React + Vite + Tailwind) and **FinSureMobile** (native Android, Kotlin + Jetpack Compose). The legacy `FinOS/web/` (Next.js) and `FinOS/android-app/` (KMP) trees were retired and removed on 2026-12-28.
 
 ---
 
@@ -17,6 +17,7 @@ Last updated: 2026-12-28
 - **SMS & email ingestion hardening** — ICICI/YES BANK/OneCard/Axis SMS parsers, default SMS sender-rule self-healing, JobScheduler retry queue + SMS Activity Log, Gmail 404/transient-DNS handling, IDBI statement + blank-error fixes.
 - **FinSureMobile** — native Compose tablet/foldable UI (adaptive rail, master-detail, two-column layouts, adaptive dialogs, hinge spacing), Glass HUD navigation, fail-safe privacy blur, smooth trend-colored net-worth sparkline; Play closed-testing tablet availability fixed (`telephony`/`fingerprint` declared `required=false`, versionCode 6).
 - **FinSureUI** — responsive/adaptive tablet/foldable layout branch (`feat/adaptive-web-ui`) pending real-data evaluation before merge.
+- **Legacy cleanup** — retired `FinOS/web/` and `FinOS/android-app/` along with their CI, compose, Dockerfile, nginx, Makefile, and dev-setup references.
 
 ---
 
@@ -27,7 +28,7 @@ Last updated: 2026-12-28
 - [x] Dev setup script (`make setup`, Colima support)
 - [x] Postgres 16 + core schema migrations (9 tables, 5 analytical views)
 - [x] FastAPI skeleton + APScheduler + Redis ingestion queue
-- [x] Web client — originally Next.js 15 (`FinOS/web/`, legacy); now **FinSureUI** (React + Vite + Tailwind + Recharts)
+- [x] Web client — **FinSureUI** (React + Vite + Tailwind + Recharts, separate repo); legacy Next.js `FinOS/web/` removed 2026-12-28
 - [x] Native Android client — **FinSureMobile** (Kotlin, Jetpack Compose, Hilt, Retrofit)
 - [x] Local venv + TypeScript type checking in CI
 
@@ -128,7 +129,7 @@ Last updated: 2026-12-28
 
 ## Phase v4 — Mobile: Kotlin Multiplatform (Android + iOS) — **legacy, superseded**
 
-> **Superseded (Dec 2026):** The active mobile client is **FinSureMobile** (`FinSureMobile/`, native Android Jetpack Compose). The legacy `FinOS/android-app/` KMP tree below is planned for retirement along with `FinOS/web/` — kept here for history only; no new features.
+> **Superseded (Dec 2026):** The active mobile client is **FinSureMobile** (`FinSureMobile/`, native Android Jetpack Compose). The legacy `FinOS/android-app/` KMP tree below was removed from the repo on 2026-12-28 (along with `FinOS/web/`) — this section is kept for history only.
 
 Replaces `android-app/FinanceTracker/`'s WebView-embedded dashboard with a native
 Compose Multiplatform app shared across Android and iOS. Incremental rollout —

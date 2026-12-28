@@ -1,24 +1,11 @@
 # Server config with real IPs/domains — keep local only
 infra/SERVER.md
 infra/nginx/*.conf
-!infra/nginx/default.conf.template
 
 # Real transaction fixtures (contain financial data)
 tests/parsers/fixtures/*_expected.json
 tests/parsers/fixtures/*.csv
 tests/parsers/fixtures/*.pdf
-
-# Android
-android-app/**/local.properties
-android-app/**/.gradle/
-android-app/**/build/
-android-app/**/.kotlin/
-android-app/**/*.iml
-
-# iOS / Xcode — iosApp.xcodeproj is generated from project.yml via `xcodegen generate`
-android-app/**/*.xcodeproj
-android-app/**/DerivedData/
-android-app/**/*.xcworkspace
 
 # Python
 .venv/
@@ -57,7 +44,6 @@ infra/nginx/.htpasswd
 
 # Node
 node_modules/
-web/.env.local
 .next/
 out/
 npm-debug.log*
