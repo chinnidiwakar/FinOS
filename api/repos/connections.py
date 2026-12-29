@@ -87,6 +87,22 @@ async def upsert(
     return conn
 
 
+async def update_refresh_token(
+    session: AsyncSession,
+    person_id: UUID,
+    connection_id: UUID,
+    refresh_token: str,
+) -> Connection | None:
+    """Persist a rotated refresh token without clobbering access token/status."""
+    conn = await get(session, person_id, connection_id)
+    if conn is None:
+        return None
+    conn.refresh_token = encrypt(refresh_token)
+    await session.commit()
+    await session.refresh(conn)
+    return conn
+
+
 async def set_auto_sync(
     session: AsyncSession, person_id: UUID, connection_id: UUID, enabled: bool
 ) -> Connection | None:

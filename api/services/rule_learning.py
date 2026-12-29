@@ -20,7 +20,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.models.transactions import CategoryRule, Transaction
+from api.models.transactions import CategoryRule, NATURE_CATEGORY_LABELS, Transaction
 from api.repos.category_rules import get_active_rules_ordered
 from api.services.categorization import rule_covers
 from api.services.recurring import series_key
@@ -39,6 +39,9 @@ _RAIL_TOKEN_RE = re.compile(
 _MIN_PATTERN_LEN = 5
 _MIN_AGREEING_CORRECTIONS = 2
 _LEARNED_RULE_PRIORITY = 112
+# "Held for Others", "Lending", etc. are nature labels written into user_category
+# for display; they must never become category rules.
+_NATURE_CATEGORY_LABELS = frozenset(NATURE_CATEGORY_LABELS.values())
 
 
 def _is_safe_pattern(pattern: str, category: str) -> bool:
@@ -78,6 +81,8 @@ async def learn_rules_from_corrections(session: AsyncSession, person_id: UUID) -
     groups: dict[str, list[str]] = defaultdict(list)  # key -> [user_category, ...]
     labels: dict[str, str] = {}
     for merchant_clean, description_raw, user_category in txns_result.all():
+        if user_category in _NATURE_CATEGORY_LABELS:
+            continue
         sk = series_key(description_raw, merchant_clean)
         if sk is None:
             continue

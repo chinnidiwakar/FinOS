@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from api.core.config import settings
 from api.core.deps import DB
@@ -111,7 +112,10 @@ async def _load_session_person(request: Request, db) -> Person | None:
         if not pid:
             return None
         result = await db.execute(select(Person).where(Person.id == pid))
-        return result.scalar_one_or_none()
+        person = result.scalar_one_or_none()
+        if person is None or not person.is_active:
+            return None
+        return person
     except Exception:
         return None
 
@@ -172,6 +176,25 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="email_taken")
 
+    if invite_used is not None:
+        # Only count the invite when it was actually the code that authorised
+        # signup — the legacy env SIGNUP_CODE must not burn a DB invite's uses.
+        # Claim a use atomically so concurrent signups cannot exceed max_uses.
+        claim = await db.execute(
+            update(InviteCode)
+            .where(
+                InviteCode.id == invite_used.id,
+                InviteCode.revoked_at.is_(None),
+                or_(InviteCode.expires_at.is_(None), InviteCode.expires_at > now),
+                InviteCode.use_count < InviteCode.max_uses,
+            )
+            .values(use_count=InviteCode.use_count + 1)
+            .returning(InviteCode.id)
+        )
+        if claim.scalar_one_or_none() is None:
+            await db.rollback()
+            raise HTTPException(status_code=403, detail="invalid_invite_code")
+
     person = Person(
         id=uuid4(),
         name=name,
@@ -180,11 +203,11 @@ async def signup(body: SignupRequest, response: Response, request: Request, db: 
         role="user",
     )
     db.add(person)
-    if invite_used is not None:
-        # Only count the invite when it was actually the code that authorised
-        # signup — the legacy env SIGNUP_CODE must not burn a DB invite's uses.
-        invite_used.use_count += 1
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="email_taken")
     await db.refresh(person)
 
     # Give the new account the default SMS sender allowlist — migration 0027

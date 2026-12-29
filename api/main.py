@@ -3,12 +3,6 @@ from contextlib import asynccontextmanager
 
 from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%S",
-)
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -21,6 +15,12 @@ from api.routes.v1 import router as v1_router
 from api.services.categorization import run_categorization_job
 from api.services.email_ingest import run_email_ingest_job
 from api.services.ingestion import run_ingestion_job
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
 
 # Rate limiter (used by login endpoint)
 limiter = Limiter(key_func=get_remote_address, default_limits=[])

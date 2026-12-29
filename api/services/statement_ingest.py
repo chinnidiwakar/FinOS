@@ -48,7 +48,7 @@ async def _run_ingest(
     # Bill creation is independent of transaction count — a zero-spend month
     # still has a due date and minimum payment and must not be silently dropped.
     summary = parser.statement_summary(path)
-    if summary is not None:
+    if summary is not None and summary.due_date is not None:
         biller = parser.bank_name or type(parser).__name__
         # upsert_bill dedups on (person_id, kind, biller, due_date) — without the
         # card's last4, two different cards from the same bank whose due dates land
@@ -125,7 +125,12 @@ async def _run_ingest(
             (t.txn_date, t.balance) for t in parsed_txns if t.balance is not None
         ]
         if txns_with_balance:
-            latest_date, latest_balance = max(txns_with_balance, key=lambda x: x[0])
+            # On the latest statement date, use the last row in document order
+            # (the closing balance after that day's transactions), not the first.
+            latest_date, latest_balance = max(
+                enumerate(txns_with_balance),
+                key=lambda pair: (pair[1][0], pair[0]),
+            )[1]
             await upsert_holding_valuation(db, holding_id, latest_date, latest_balance)
 
     if run_categorization:

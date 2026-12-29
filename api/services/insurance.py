@@ -110,6 +110,16 @@ def _confidence_for_source_count(count: int) -> Decimal:
     return Decimal("0.300")
 
 
+def _latest_source(sources: list[PolicyDataSource]) -> PolicyDataSource:
+    def recency(s: PolicyDataSource) -> datetime:
+        ts = s.verified_at or s.source_timestamp
+        if ts is None:
+            return datetime.min.replace(tzinfo=timezone.utc)
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+    return max(sources, key=recency)
+
+
 def consolidate_field_provenance(sources: list[PolicyDataSource]) -> list[ConsolidatedFieldProvenance]:
     """Group field provenance, deduplicate corroborating evidence, and score confidence."""
     by_field: dict[str, list[PolicyDataSource]] = {}
@@ -133,14 +143,11 @@ def consolidate_field_provenance(sources: list[PolicyDataSource]) -> list[Consol
             if len(distinct_vals) > 1:
                 status = "conflicting_data"
                 confidence = Decimal("0.400")
-                current_val = deduped_auth[-1].extracted_value
+                current_val = _latest_source(deduped_auth).extracted_value
             else:
                 status = "verified"
                 confidence = _confidence_for_source_count(len(deduped_auth))
-                latest = max(
-                    deduped_auth,
-                    key=lambda s: s.verified_at or s.source_timestamp or datetime.min.replace(tzinfo=timezone.utc),
-                )
+                latest = _latest_source(deduped_auth)
                 current_val = latest.extracted_value
             out.append(
                 ConsolidatedFieldProvenance(
@@ -153,7 +160,7 @@ def consolidate_field_provenance(sources: list[PolicyDataSource]) -> list[Consol
                 )
             )
         else:
-            latest_manual = field_sources[-1]
+            latest_manual = _latest_source(field_sources)
             out.append(
                 ConsolidatedFieldProvenance(
                     field_name=field_name,

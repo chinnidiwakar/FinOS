@@ -93,6 +93,13 @@ async def sync_mfcentral(session: AsyncSession, person_id: UUID) -> dict:
 
     result = await fetch_via_token(pan, mobile, token, req_id)
     if not result["ok"]:
+        if result.get("transient"):
+            # Keep the stored token on transient network/upstream failures.
+            logger.warning(
+                "mfcentral_sync: person=%s transient fetch failure (%s) — keeping stored token",
+                person_id, result["msg"],
+            )
+            return {"ok": False, "msg": f"MFCentral sync failed temporarily — try again later ({result['msg']})"}
         # Clear it rather than leave a dead token on file — its mere
         # presence is what /connectors/mfcentral reports as "connected" to
         # the app, so a stale one would silently lie about status.
@@ -105,9 +112,6 @@ async def sync_mfcentral(session: AsyncSession, person_id: UUID) -> dict:
 
     logger.info("mfcentral_sync: person=%s used stored token", person_id)
     holdings = _to_parsed_holdings(result["data"])
-    if not holdings:
-        return {"ok": False, "msg": "No non-demat MF holdings found in portfolio response"}
-
     sync_result = await sync_cams_cas(session, person_id, holdings, as_of=date.today())
     logger.info(
         "mfcentral_sync: person=%s created=%d updated=%d",

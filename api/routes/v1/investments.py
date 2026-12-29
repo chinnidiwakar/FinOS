@@ -126,6 +126,7 @@ async def get_portfolio(db: DB, person_id: PersonID):
     # worth (it's in total_current) but isn't "profit" since there's nothing
     # to compare it against.
     total_current_basis = 0.0
+    total_basis_invested = 0.0
 
     for h in holdings:
         m    = h.metadata_ or {}
@@ -145,13 +146,15 @@ async def get_portfolio(db: DB, person_id: PersonID):
             total_current += cv
             if has_cost_basis:
                 total_current_basis += cv
+                total_basis_invested += iv
 
         # Accumulate per-type totals (ETFs merged into the Stocks bucket)
         t = _TYPE_GROUP.get(h.holding_type, h.holding_type)
         if t not in type_buckets:
             type_buckets[t] = {
                 "count": 0, "invested": 0.0, "current": 0.0, "current_basis": 0.0,
-                "tracks_returns": False, "last_synced": None, "last_synced_at": None,
+                "basis_invested": 0.0, "tracks_returns": False,
+                "last_synced": None, "last_synced_at": None,
             }
         type_buckets[t]["count"]    += 1
         type_buckets[t]["invested"] += iv
@@ -159,7 +162,8 @@ async def get_portfolio(db: DB, person_id: PersonID):
             type_buckets[t]["current"] += cv
             if has_cost_basis:
                 type_buckets[t]["current_basis"] += cv
-        if has_cost_basis:
+                type_buckets[t]["basis_invested"] += iv
+        if has_cost_basis and cv is not None:
             type_buckets[t]["tracks_returns"] = True
         if snap is not None:
             prev = type_buckets[t]["last_synced"]
@@ -193,8 +197,8 @@ async def get_portfolio(db: DB, person_id: PersonID):
     by_type = []
     for t, b in sorted(type_buckets.items()):
         if b["tracks_returns"]:
-            pnl  = b["current_basis"] - b["invested"]
-            ppct = (pnl / b["invested"] * 100) if b["invested"] else 0.0
+            pnl  = b["current_basis"] - b["basis_invested"]
+            ppct = (pnl / b["basis_invested"] * 100) if b["basis_invested"] else 0.0
         else:
             pnl  = None
             ppct = None
@@ -211,8 +215,8 @@ async def get_portfolio(db: DB, person_id: PersonID):
             last_synced_at=b["last_synced_at"].isoformat() if b["last_synced_at"] else None,
         ))
 
-    total_pnl     = total_current_basis - total_invested
-    total_pnl_pct = (total_pnl / total_invested * 100) if total_invested else 0
+    total_pnl     = total_current_basis - total_basis_invested
+    total_pnl_pct = (total_pnl / total_basis_invested * 100) if total_basis_invested else 0
 
     return PortfolioSummary(
         total_invested=total_invested,

@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _GROWW_KEYS = ["totp_token", "totp_secret"]
-_MFCENTRAL_KEYS = ["pan", "security_answer"]
+_MFCENTRAL_KEYS = ["pan"]
 _ZERODHA_KEYS = ["api_key", "api_secret"]
 _ZERODHA_STATE_TTL = 600
 
@@ -257,6 +257,15 @@ async def mfcentral_save_token(body: MFCentralTokenRequest, person_id: PersonID,
     from api.services.mfcentral_token import fetch_via_token
     result = await fetch_via_token(pan, body.mobile, body.token, body.req_id)
     if not result["ok"]:
+        if result.get("transient"):
+            logger.warning(
+                "mfcentral_save_token: verification temporarily failed for person %s — %s",
+                person_id, result["msg"],
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not reach MFCentral to verify this session — try again ({result['msg']})",
+            )
         await repo.delete_keys(db, person_id, "mfcentral", ["bearer_token", "req_id", "mobile"])
         logger.info("mfcentral_save_token: harvested token failed verification for person %s — %s", person_id, result["msg"])
         raise HTTPException(status_code=422, detail=f"MFCentral rejected this session: {result['msg']}")

@@ -81,10 +81,23 @@ async def fetch_via_token(pan: str, mobile: str, token: str, req_id: str) -> dic
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post(_GETPORTFOLIO_URL, json=body, headers=headers)
         if r.status_code != 200:
-            return {"ok": False, "msg": f"Stored token rejected — HTTP {r.status_code}"}
+            # Only an explicit auth rejection should make callers discard the
+            # stored token. Rate limits / 5xx / odd upstream responses are
+            # retryable and must not disconnect the user.
+            transient = r.status_code != 401 and r.status_code != 403
+            return {
+                "ok": False,
+                "transient": transient,
+                "msg": f"Stored token rejected — HTTP {r.status_code}",
+            }
         data = r.json()
-        if not data.get("data"):
-            return {"ok": False, "msg": "Stored token returned no portfolio data"}
+        if not isinstance(data, dict) or "data" not in data or not isinstance(data.get("data"), list):
+            return {
+                "ok": False,
+                "transient": True,
+                "msg": "MFCentral returned an unexpected portfolio response",
+            }
+        # An empty list is a valid portfolio (e.g. no non-demat MF holdings).
         return {"ok": True, "data": data}
     except Exception as e:
-        return {"ok": False, "msg": f"Direct token fetch failed: {e}"}
+        return {"ok": False, "transient": True, "msg": f"Direct token fetch failed: {e}"}

@@ -524,6 +524,15 @@ def _extract_last2_suffix(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _metadata_last4(meta: dict | None) -> str:
+    meta = meta or {}
+    last4 = str(meta.get("last4") or "").strip()
+    if last4:
+        return last4
+    account_number = str(meta.get("account_number") or "").strip()
+    return account_number[-4:] if len(account_number) >= 4 else ""
+
+
 async def _resolve_account_by_bank(
     db: AsyncSession, person_id: UUID, bank: str, suffix: str | None, holding_type: str,
 ) -> UUID | None:
@@ -550,7 +559,7 @@ async def _resolve_account_by_bank(
     )
     rows = result.all()
     if suffix is not None:
-        rows = [r for r in rows if str((r.metadata_ or {}).get("last4", "")).endswith(suffix)]
+        rows = [r for r in rows if _metadata_last4(r.metadata_).endswith(suffix)]
     return rows[0].id if len(rows) == 1 else None
 
 
@@ -740,11 +749,9 @@ async def _process_statement_attachment(
     for account_id in candidate_account_ids:
         override = await get_override(db, person_id, account_id)
         holding = await db.get(Holding, account_id)
-        holding_last4 = (holding.metadata_ or {}).get("last4") if holding else None
+        holding_last4 = _metadata_last4(holding.metadata_) if holding else ""
 
-        candidates = _candidate_passwords(bank, person_name, dob, holding_last4 or last4, override)
-        if not candidates:
-            continue
+        candidates = _candidate_passwords(bank, person_name, dob, holding_last4 or last4, override) or [None]
 
         try:
             inserted, _ = await ingest_statement_bytes(
@@ -1401,7 +1408,7 @@ async def run_email_ingest_job() -> None:
     from datetime import timezone
 
     from api.core.database import AsyncSessionLocal
-    from api.repos.connections import list_active_by_provider, set_status
+    from api.repos.connections import get as get_connection, list_active_by_provider, set_status
     from api.services.categorization import run_categorization
     from api.services.connections.oauth import is_transient_network_error
 
@@ -1409,10 +1416,17 @@ async def run_email_ingest_job() -> None:
 
     async with AsyncSessionLocal() as db:
         connections = await list_active_by_provider(db, "google")
-        if not connections:
-            return
+        targets = [(c.id, c.person_id, c.external_account) for c in connections]
+    if not targets:
+        return
 
-        for conn in connections:
+    for conn_id, conn_person_id, external_account in targets:
+        # Fresh session per connection: a failure in one connection rolls back
+        # only that session and can never poison the rest of the run.
+        async with AsyncSessionLocal() as db:
+            conn = await get_connection(db, conn_person_id, conn_id)
+            if conn is None:
+                continue
             try:
                 counts = await sync_connection(db, conn)
                 await set_status(
@@ -1422,16 +1436,20 @@ async def run_email_ingest_job() -> None:
                 if counts:
                     logger.info(
                         "email_ingest: %s (%s) — %s",
-                        conn.external_account, conn.person_id, counts,
+                        external_account, conn_person_id, counts,
                     )
                     if counts.get("inserted", 0) > 0:
-                        person_ids_with_new.add(conn.person_id)
+                        person_ids_with_new.add(conn_person_id)
             except Exception as e:  # noqa: BLE001 — isolate one bad connection
-                logger.exception("email_ingest: connection %s failed", conn.id)
+                logger.exception("email_ingest: connection %s failed", conn_id)
+                await db.rollback()
+                conn = await get_connection(db, conn_person_id, conn_id)
+                if conn is None:
+                    continue
                 if is_transient_network_error(e):
                     logger.warning(
                         "email_ingest: transient network error for connection %s — keeping active for retry",
-                        conn.id,
+                        conn_id,
                     )
                     await set_status(db, conn, status="active", last_error=str(e)[:500])
                 else:

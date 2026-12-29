@@ -120,6 +120,7 @@ async def export_zip(db: DB, person_id: PersonID):
         "id", "account_id", "txn_date", "amount", "fx_currency", "fx_amount", "fx_inr_amount",
         "txn_type", "description_raw", "merchant_clean", "txn_ref",
         "category", "user_category", "notes", "source", "confidence", "is_pending",
+        "source_row_hash",
     ]
     txn_rows = [
         [
@@ -128,6 +129,7 @@ async def export_zip(db: DB, person_id: PersonID):
             str(t.fx_inr_amount) if t.fx_inr_amount is not None else "",
             t.txn_type, t.description_raw, t.merchant_clean, t.txn_ref,
             t.category, t.user_category, t.notes, t.source, t.confidence, t.is_pending,
+            t.source_row_hash or "",
         ]
         for t in txns
     ]
@@ -305,10 +307,11 @@ async def import_zip(db: DB, person_id: PersonID, file: UploadFile = File(...)):
                 res.transactions_skipped += 1
                 continue
             desc = row.get("description_raw", "")
-            # Use the canonical ingest hash so restoring a backup onto a profile
-            # that already has the same parsed rows skips them instead of
-            # inserting duplicates.
-            row_hash = compute_source_row_hash(acct_id, tdate, amt, desc)
+            # Prefer the stored ingest hash (preserves balance-inclusive hashes
+            # for statement rows); older backups fall back to the canonical hash.
+            row_hash = row.get("source_row_hash", "").strip() or compute_source_row_hash(
+                acct_id, tdate, amt, desc
+            )
             if row_hash in existing_hashes:
                 res.transactions_skipped += 1
                 continue

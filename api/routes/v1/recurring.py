@@ -8,9 +8,12 @@ PATCH /v1/recurring/{id}       — record a user verdict (confirm/reject/dismiss
 
 from __future__ import annotations
 
+from datetime import date as _date
+from decimal import Decimal as _Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel as _BaseModel
 
 from api.core.deps import DB, PersonID
 from api.models.recurring import ACTIVE, CANDIDATE, CONFIRMED, DISMISSED, LIVE_STATUSES, REJECTED
@@ -58,11 +61,6 @@ async def patch_recurring(series_id: UUID, body: RecurringVerdict, person_id: Pe
         raise HTTPException(status_code=404, detail="Recurring series not found")
     await db.commit()
     return RecurringSeriesRead.model_validate(series)
-
-
-from datetime import date as _date
-from decimal import Decimal as _Decimal
-from pydantic import BaseModel as _BaseModel
 
 
 class PriceChangeAlert(_BaseModel):

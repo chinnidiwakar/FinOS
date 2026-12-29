@@ -3,6 +3,7 @@ Manual sync trigger routes.
 Accepts raw MCP response bodies and calls the relevant sync service.
 """
 
+import logging
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -12,12 +13,13 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from api.core.deps import DB, PersonID
-from parsers.hdfc_ppf_pdf import parse as parse_hdfc_ppf
+from parsers.hdfc_ppf_pdf import detect as detect_hdfc_ppf, parse as parse_hdfc_ppf
 from sync.groww_sync import sync_groww_portfolio
 from sync.indmoney_sync import sync_indmoney_mf, sync_indmoney_nps, sync_indmoney_ppf, sync_indmoney_us_stocks
 from sync.ppf_statement_sync import sync_ppf_statement
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class SyncResult(BaseModel):
@@ -102,7 +104,20 @@ async def sync_ppf_pdf(
         tmp.write(content)
         tmp_path = Path(tmp.name)
     try:
+        if not detect_hdfc_ppf(tmp_path, password=password):
+            raise HTTPException(
+                status_code=422,
+                detail="Not a valid HDFC PPF statement — check the file and password",
+            )
         account_no, rows = parse_hdfc_ppf(tmp_path, password=password)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.info("ppf-statement parse failed: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(
+            status_code=422,
+            detail="Could not read the PPF statement — check the password and file format",
+        ) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
 

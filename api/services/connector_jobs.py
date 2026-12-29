@@ -85,7 +85,9 @@ async def run_mfcentral_sync_job() -> None:
     from sync.mfcentral_sync import sync_mfcentral
 
     async with AsyncSessionLocal() as session:
-        person_ids = await _person_ids_with_connector(session, "mfcentral", ["pan", "security_answer"])
+        person_ids = await _person_ids_with_connector(
+            session, "mfcentral", ["pan", "bearer_token", "req_id", "mobile"]
+        )
 
     if not person_ids:
         return

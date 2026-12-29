@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel as _BaseModel
 from sqlalchemy import and_, delete as sa_delete, func, or_, select, update as sa_update
 
 from api.core.database import AsyncSessionLocal
@@ -131,9 +132,6 @@ async def get_transactions(
 
 # ── Duplicate Merge Review Queue ──────────────────────────────────────────────
 
-from pydantic import BaseModel as _BaseModel
-
-
 class DuplicatePairRead(_BaseModel):
     id: str
     keep: TransactionRead
@@ -189,6 +187,7 @@ async def export_csv(
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),
     search: str | None = Query(default=None),
+    categories: list[str] | None = Query(default=None),
     needs_review: bool = Query(default=False),
 ):
     """Download all matching transactions as a CSV file — must match the same
@@ -211,6 +210,8 @@ async def export_csv(
         q = q.where(Transaction.txn_date <= to_date)
     if search:
         q = q.where(_like_contains(search))
+    if isinstance(categories, (list, tuple)) and categories:
+        q = q.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
     if needs_review:
         q = q.where(_NEEDS_REVIEW)
     q = q.order_by(Transaction.txn_date.desc())

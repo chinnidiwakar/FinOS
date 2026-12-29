@@ -185,11 +185,10 @@ async def verify_refresh_token(provider: Provider, connection, db) -> bool | Non
         if resp.status_code == 200:
             new_refresh_token = resp.json().get("refresh_token")
             if new_refresh_token and new_refresh_token != refresh_token:
-                await connections_repo.upsert(
+                await connections_repo.update_refresh_token(
                     db,
                     person_id=connection.person_id,
-                    provider=connection.provider,
-                    external_account=connection.external_account,
+                    connection_id=connection.id,
                     refresh_token=new_refresh_token,
                 )
             return True

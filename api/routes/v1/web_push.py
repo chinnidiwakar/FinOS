@@ -90,8 +90,9 @@ async def subscribe(body: WebPushSubscribeRequest, request: Request, db: DB, per
     existing = (
         await db.execute(select(WebPushSubscription).where(WebPushSubscription.endpoint == body.endpoint))
     ).scalar_one_or_none()
+    if existing and existing.person_id != person_id:
+        raise HTTPException(status_code=409, detail="Subscription endpoint is registered to another account")
     if existing:
-        existing.person_id = person_id
         existing.p256dh = body.keys.p256dh
         existing.auth = body.keys.auth
         existing.user_agent = ua

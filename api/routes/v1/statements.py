@@ -25,7 +25,7 @@ ALLOWED_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".txt"}
 def _bank_key_for_holding(holding) -> str:
     """Map a holding's institution to the bank key the password generator uses."""
     inst = (holding.institution or "").lower()
-    for key in ("sbi card", "sbi", "hdfc", "icici", "axis", "kotak", "idbi", "federal", "uco"):
+    for key in ("sbi card", "sbi", "hdfc", "icici", "axis", "kotak", "idbi", "federal", "uco", "yes"):
         if key in inst:
             return key
     return "unknown"
@@ -49,13 +49,20 @@ async def _password_candidates(db, person_id, holding, typed: str | None) -> lis
     without the user re-entering a password. Returns [None] for the common
     unencrypted case (try no password first).
     """
+    from api.models.persons import Person
     from api.repos.statement_secrets import get_dob, get_override
     from api.services.statement_password import candidate_passwords
 
     meta = holding.metadata_ or {}
-    last4 = str(meta.get("last4") or "").strip() or None
+    last4 = str(meta.get("last4") or "").strip()
+    if not last4:
+        account_number = str(meta.get("account_number") or "").strip()
+        last4 = account_number[-4:] if len(account_number) >= 4 else ""
+    last4 = last4 or None
     dob = await get_dob(db, person_id)
     override = await get_override(db, person_id, holding.id)
+    person = await db.get(Person, person_id)
+    person_name = person.name if person else ""
 
     ordered: list[str | None] = []
     seen: set[str] = set()
@@ -68,7 +75,7 @@ async def _password_candidates(db, person_id, holding, typed: str | None) -> lis
     add(typed)
     for pw in candidate_passwords(
         bank=_bank_key_for_holding(holding),
-        person_name="",  # SBI Card scheme doesn't need a name; others fall back below
+        person_name=person_name,
         dob=dob,
         last4=last4,
         override=override,

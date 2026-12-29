@@ -530,22 +530,29 @@ async def run_bills_job() -> None:
 
     async with AsyncSessionLocal() as db:
         persons = await list_persons(db)
-        for person in persons:
+        targets = [(p.id, p.name) for p in persons]
+
+    for person_id, person_name in targets:
+        # Fresh session per person so one failed transaction can't poison the
+        # shared session for every other profile.
+        async with AsyncSessionLocal() as db:
             try:
-                materialized = await materialize_recurring_bills(db, person.id)
-                reconciled = await reconcile_bills(db, person.id)
+                materialized = await materialize_recurring_bills(db, person_id)
+                reconciled = await reconcile_bills(db, person_id)
                 if materialized or reconciled:
                     logger.info(
                         "bills job: %s — materialized=%d reconciled=%d",
-                        person.name, materialized, reconciled,
+                        person_name, materialized, reconciled,
                     )
             except Exception:
-                logger.exception("bills job: failed for person %s", person.id)
+                logger.exception("bills job: failed for person %s", person_id)
+                await db.rollback()
 
             try:
-                digest = await bill_digest(db, person.id)
+                digest = await bill_digest(db, person_id)
                 if digest:
-                    await bill_digests.set_today(db, person.id, date.today(), digest)
+                    await bill_digests.set_today(db, person_id, date.today(), digest)
                     await db.commit()
             except Exception:
-                logger.exception("bills job: digest failed for person %s (non-fatal)", person.id)
+                logger.exception("bills job: digest failed for person %s (non-fatal)", person_id)
+                await db.rollback()
