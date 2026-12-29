@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.holdings import Holding
 from api.repos.holdings import upsert_holding_valuation
+from api.services.holding_reconcile import merge_metadata, reconcile_provider_holdings
 
 logger = logging.getLogger(__name__)
 
@@ -145,11 +146,22 @@ async def sync_groww_portfolio(
 
     holdings_data: list[dict] = portfolio.get("holdings", [])
     created = updated = skipped = 0
+    malformed = False
+    seen_ids: set[UUID] = set()
+
+    if not isinstance(holdings_data, list):
+        holdings_data = []
+        malformed = True
 
     for row in holdings_data:
+        if not isinstance(row, dict):
+            skipped += 1
+            malformed = True
+            continue
         isin: str | None = row.get("symbol_isin")
         if not isin:
             skipped += 1
+            malformed = True
             continue
 
         symbol:  str | None = row.get("trading_symbol")
@@ -173,6 +185,7 @@ async def sync_groww_portfolio(
             new_meta["pnl"] = float(pnl)
         if pnl_pct is not None:
             new_meta["pnl_pct"] = pnl_pct
+        new_meta = merge_metadata({}, new_meta, "groww")
 
         h_type = _holding_type_from_isin(isin)
 
@@ -185,12 +198,13 @@ async def sync_groww_portfolio(
         else:
             holding.holding_type = h_type   # correct any previously mis-typed ETFs
             # Refresh metadata (quantity changes, avg_price changes after new buys)
-            holding.metadata_ = new_meta
+            holding.metadata_ = merge_metadata(holding.metadata_ or {}, new_meta, "groww")
             if symbol and not holding.nickname.startswith("Unknown"):
                 pass  # keep existing nickname
             elif title:
                 holding.nickname = title
             updated += 1
+        seen_ids.add(holding.id)
 
         # Upsert today's valuation (only if we have a current value)
         if current is not None and current > 0:
@@ -198,17 +212,39 @@ async def sync_groww_portfolio(
 
     await session.commit()
 
+    deactivated = reactivated = 0
+    try:
+        recon = await reconcile_provider_holdings(
+            session,
+            person_id,
+            provider="groww",
+            holding_types=("stock", "etf"),
+            seen_holding_ids=seen_ids,
+            malformed=malformed,
+            payload_has_rows=bool(holdings_data),
+        )
+        deactivated = recon["deactivated"]
+        reactivated = recon["reactivated"]
+    except Exception:
+        logger.exception("Groww sync: holding reconciliation failed for person %s", person_id)
+        try:
+            await session.rollback()
+        except Exception:
+            pass
+
     total_invested = parse_groww_amount(portfolio.get("total_invested_value"))
     total_current  = parse_groww_amount(portfolio.get("total_current_value"))
 
     logger.info(
-        "Groww sync: created=%d updated=%d skipped=%d invested=%.0f current=%.0f",
-        created, updated, skipped, total_invested, total_current,
+        "Groww sync: created=%d updated=%d skipped=%d deactivated=%d reactivated=%d invested=%.0f current=%.0f",
+        created, updated, skipped, deactivated, reactivated, total_invested, total_current,
     )
     return {
         "created": created,
         "updated": updated,
         "skipped": skipped,
+        "deactivated": deactivated,
+        "reactivated": reactivated,
         "as_of":   str(as_of),
         "total_invested": float(total_invested),
         "total_current":  float(total_current),

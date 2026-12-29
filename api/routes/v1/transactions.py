@@ -64,6 +64,50 @@ def _like_contains(term: str):
 # can remove the label it added without clobbering a real user-chosen category.
 _NATURE_LABELS = frozenset(v for v in NATURE_CATEGORY_LABELS.values())
 
+_MANUAL_XFER_PREFIX = "manual_xfer:"
+_TRANSFER_CATEGORY = "Transfer"
+
+
+def manual_single_hash(account_id, txn_date, signed_amount, description: str) -> str:
+    """Deterministic idempotency hash for a plain (non-transfer) manual entry."""
+    return hashlib.sha256(
+        f"manual|{account_id}|{txn_date}|{signed_amount}|{(description or '').strip()}".encode()
+    ).hexdigest()
+
+
+def manual_transfer_leg_hash(txn_ref: str, account_id) -> str:
+    """Deterministic per-leg hash for a paired manual transfer leg.
+
+    Accepts either the full ``manual_xfer:<uuid>`` ref or just the uuid part;
+    the digest is always ``sha256("manual_xfer:<ref>|<account_id>")``.
+    """
+    ref = str(txn_ref or "")
+    if ref.startswith(_MANUAL_XFER_PREFIX):
+        ref = ref[len(_MANUAL_XFER_PREFIX):]
+    return hashlib.sha256(
+        f"manual_xfer:{ref}|{account_id}".encode()
+    ).hexdigest()
+
+
+def build_transfer_description(base: str, source_nickname: str, dest_nickname: str) -> str:
+    """Sibling-leg description showing where the money moved from/to."""
+    return f"{(base or '').strip()} ({source_nickname} → {dest_nickname})"
+
+
+def strip_transfer_description_suffix(
+    description: str, source_nickname: str, dest_nickname: str
+) -> str:
+    """Recover the plain base description from a sibling leg's decorated text."""
+    suffix = f" ({source_nickname} → {dest_nickname})"
+    if description.endswith(suffix):
+        return description[: -len(suffix)]
+    return description
+
+
+def _is_paired_transfer(txn: Transaction) -> bool:
+    return bool(txn.txn_ref and txn.txn_ref.startswith(_MANUAL_XFER_PREFIX))
+
+
 
 @router.get("", response_model=PaginatedTransactions)
 async def get_transactions(
@@ -366,18 +410,22 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
 
     signed = -body.amount if body.direction == "debit" else body.amount
     eff_type = TxnType.transfer if counter_holding is not None else resolve_txn_type(body.category, body.txn_type)
-    eff_category = body.category or ("Transfer" if eff_type == TxnType.transfer else None)
-    xfer_ref = f"manual_xfer:{uuid.uuid4()}" if counter_holding is not None else None
+    eff_category = (
+        _TRANSFER_CATEGORY
+        if counter_holding is not None
+        else (body.category or ("Transfer" if eff_type == TxnType.transfer else None))
+    )
+    xfer_ref = f"{_MANUAL_XFER_PREFIX}{uuid.uuid4()}" if counter_holding is not None else None
+    base_description = body.description.strip()
 
     # Deterministic for transfers (shared xfer_ref ties both legs to one
-    # entry); for a plain entry the same (account, date, amount, text)
-    # re-posted is the same row, so returning the existing row makes it idempotent.
+    # entry, one hash per leg account); for a plain entry the same
+    # (account, date, amount, text) re-posted is the same row, so returning
+    # the existing row makes it idempotent.
     row_hash = (
-        hashlib.sha256(f"manual|{xfer_ref}".encode()).hexdigest()
+        manual_transfer_leg_hash(xfer_ref, holding.id)
         if xfer_ref
-        else hashlib.sha256(
-            f"manual|{holding.id}|{body.txn_date}|{signed}|{body.description.strip()}".encode()
-        ).hexdigest()
+        else manual_single_hash(holding.id, body.txn_date, signed, base_description)
     )
     if not xfer_ref:
         existing_res = await db.execute(
@@ -390,13 +438,31 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         if existing_txn is not None:
             return existing_txn
 
+    # Descriptions follow the post-edit money direction: the source (negative)
+    # leg carries the plain description, the destination leg gets the route
+    # suffix. This keeps debit-created transfers identical to before while
+    # fixing credit-direction transfers whose suffix named the wrong source.
+    primary_desc = base_description
+    counter_desc = base_description
+    if counter_holding is not None:
+        if signed < 0:
+            source_nick, dest_nick = holding.nickname, counter_holding.nickname
+        else:
+            source_nick, dest_nick = counter_holding.nickname, holding.nickname
+        if signed < 0:
+            primary_desc = base_description
+            counter_desc = build_transfer_description(base_description, source_nick, dest_nick)
+        else:
+            primary_desc = build_transfer_description(base_description, source_nick, dest_nick)
+            counter_desc = base_description
+
     txn = Transaction(
         person_id=person_id,
         account_id=holding.id,
         txn_date=body.txn_date,
         amount=signed,
         txn_type=eff_type,
-        description_raw=body.description.strip(),
+        description_raw=primary_desc,
         merchant_clean=body.merchant.strip() if body.merchant else None,
         user_category=eff_category,
         txn_ref=xfer_ref,
@@ -417,12 +483,12 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
             txn_date=body.txn_date,
             amount=-signed,
             txn_type=TxnType.transfer,
-            description_raw=f"{body.description.strip()} ({holding.nickname} → {counter_holding.nickname})",
+            description_raw=counter_desc,
             merchant_clean=body.merchant.strip() if body.merchant else None,
-            user_category="Transfer",
+            user_category=_TRANSFER_CATEGORY,
             txn_ref=xfer_ref,
             notes=body.notes,
-            source_row_hash=hashlib.sha256(f"manual|{uuid.uuid4()}".encode()).hexdigest(),
+            source_row_hash=manual_transfer_leg_hash(xfer_ref, counter_holding.id),
             source="manual",
             confidence="manual",
             is_pending=False,
@@ -445,7 +511,14 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
 async def update_manual_transaction(
     txn_id: UUID, body: TransactionUpdate, db: DB, person_id: PersonID,
 ):
-    """Edit a manually entered transaction (never edits bank-synced rows)."""
+    """Edit a manually entered transaction (never edits bank-synced rows).
+
+    Paired manual transfers (``manual_xfer:`` legs) are edited as one logical
+    entry: account/type/category constraints are validated, date/amount/notes/
+    merchant are mirrored to sibling legs, descriptions follow the post-edit
+    debit/credit direction, and per-leg hashes are recomputed with collision
+    checks.
+    """
     result = await db.execute(
         select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
     )
@@ -455,43 +528,176 @@ async def update_manual_transaction(
     if txn.source != "manual":
         raise HTTPException(status_code=400, detail="Only manually added transactions can be edited")
 
-    old_holding = await get_holding(db, txn.account_id, person_id)
-    old_amount = txn.amount
-    old_date = txn.txn_date
+    siblings: list[Transaction] = []
+    if _is_paired_transfer(txn):
+        sib_res = await db.execute(
+            select(Transaction).where(
+                Transaction.person_id == person_id,
+                Transaction.txn_ref == txn.txn_ref,
+                Transaction.id != txn.id,
+                Transaction.source == "manual",
+            )
+        )
+        siblings = list(sib_res.scalars().all())
+    paired = bool(siblings)
+    legs = [txn, *siblings]
 
-    new_holding = old_holding
+    # Validate paired-transfer invariants before mutating anything.
+    if paired:
+        if body.account_id is not None and any(s.account_id == body.account_id for s in siblings):
+            raise HTTPException(
+                status_code=422,
+                detail="Account cannot be changed to the paired transfer leg's account",
+            )
+        if body.txn_type is not None and body.txn_type != TxnType.transfer:
+            raise HTTPException(
+                status_code=422,
+                detail="Paired transfer legs must keep txn_type=transfer",
+            )
+        if "category" in body.model_fields_set and body.category != _TRANSFER_CATEGORY:
+            raise HTTPException(
+                status_code=422,
+                detail="Paired transfer legs must keep category='Transfer'",
+            )
+
+    # Fetch every holding referenced before/after the edit so wallet balance
+    # adjustments can run after commit (same pattern as delete).
+    account_ids = {leg.account_id for leg in legs}
     if body.account_id is not None and body.account_id != txn.account_id:
         new_holding = await get_holding(db, body.account_id, person_id)
         if new_holding is None:
             raise HTTPException(status_code=404, detail="Account not found")
-        txn.account_id = new_holding.id
+        account_ids.add(body.account_id)
+    holdings_by_id: dict[UUID, Holding] = {}
+    for aid in account_ids:
+        h = await get_holding(db, aid, person_id)
+        if h is not None:
+            holdings_by_id[aid] = h
 
+    old_states = [
+        (leg, leg.account_id, leg.amount, leg.txn_date) for leg in legs
+    ]
+
+    # Recover the plain base description (sibling legs carry a route suffix).
+    base_description = txn.description_raw
+    if paired:
+        old_source = next((leg for leg in legs if leg.amount < 0), None)
+        old_dest = next(
+            (leg for leg in legs if leg is not old_source and leg.amount > 0), None
+        )
+        if txn is not old_source and old_source is not None and old_dest is not None:
+            src_h = holdings_by_id.get(old_source.account_id)
+            dst_h = holdings_by_id.get(old_dest.account_id)
+            if src_h is not None and dst_h is not None:
+                base_description = strip_transfer_description_suffix(
+                    txn.description_raw, src_h.nickname, dst_h.nickname
+                )
+    if body.description is not None:
+        base_description = body.description.strip()
+
+    # Apply field edits to the target leg.
+    if body.account_id is not None and body.account_id != txn.account_id:
+        txn.account_id = body.account_id
     if body.txn_date is not None:
         txn.txn_date = body.txn_date
     if body.amount is not None or body.direction is not None:
         mag = body.amount if body.amount is not None else abs(txn.amount)
         direction = body.direction or ("debit" if txn.amount < 0 else "credit")
         txn.amount = -mag if direction == "debit" else mag
-    if body.description is not None:
-        txn.description_raw = body.description.strip()
+    if body.description is not None and not paired:
+        txn.description_raw = base_description
     if "merchant" in body.model_fields_set:
         txn.merchant_clean = body.merchant.strip() if body.merchant else None
     if "category" in body.model_fields_set:
         txn.user_category = body.category
     if "notes" in body.model_fields_set:
         txn.notes = body.notes
-    if body.txn_type is not None or "category" in body.model_fields_set:
-        txn.txn_type = resolve_txn_type(txn.user_category, body.txn_type or txn.txn_type)
+
+    if paired:
+        txn.txn_type = TxnType.transfer
+        txn.user_category = _TRANSFER_CATEGORY
+        for sib in siblings:
+            sib.txn_date = txn.txn_date
+            sib.amount = -txn.amount
+            sib.notes = txn.notes
+            sib.merchant_clean = txn.merchant_clean
+            sib.txn_type = TxnType.transfer
+            sib.user_category = _TRANSFER_CATEGORY
+
+        source_leg = next((leg for leg in legs if leg.amount < 0), None)
+        dest_leg = next((leg for leg in legs if leg.amount > 0), None)
+        src_h = holdings_by_id.get(source_leg.account_id) if source_leg else None
+        dst_h = holdings_by_id.get(dest_leg.account_id) if dest_leg else None
+        src_nick = src_h.nickname if src_h else "Account"
+        dst_nick = dst_h.nickname if dst_h else "Account"
+        for leg in legs:
+            if leg.amount < 0:
+                leg.description_raw = base_description
+            else:
+                leg.description_raw = build_transfer_description(
+                    base_description, src_nick, dst_nick
+                )
+    else:
+        if body.txn_type is not None or "category" in body.model_fields_set:
+            txn.txn_type = resolve_txn_type(txn.user_category, body.txn_type or txn.txn_type)
+
+    # Recompute deterministic hashes; never let an edit overwrite/uniquely
+    # collide with a different transaction's source_row_hash.
+    leg_ids = [leg.id for leg in legs]
+    if paired:
+        new_hashes = [
+            (leg, manual_transfer_leg_hash(leg.txn_ref or "", leg.account_id))
+            for leg in legs
+        ]
+        hash_values = [h for _, h in new_hashes]
+        if len(set(hash_values)) != len(hash_values):
+            raise HTTPException(
+                status_code=409, detail="Transfer legs would share the same row hash"
+            )
+        coll_res = await db.execute(
+            select(Transaction.id).where(
+                Transaction.source_row_hash.in_(hash_values),
+                Transaction.id.notin_(leg_ids),
+            )
+        )
+        if coll_res.first() is not None:
+            raise HTTPException(
+                status_code=409, detail="An edited transfer leg collides with an existing transaction"
+            )
+        for leg, new_hash in new_hashes:
+            leg.source_row_hash = new_hash
+    else:
+        new_hash = manual_single_hash(
+            txn.account_id, txn.txn_date, txn.amount, txn.description_raw
+        )
+        coll_res = await db.execute(
+            select(Transaction.id).where(
+                Transaction.source_row_hash == new_hash,
+                Transaction.id != txn.id,
+            )
+        )
+        if coll_res.first() is not None:
+            raise HTTPException(
+                status_code=409, detail="Edited transaction collides with an existing transaction"
+            )
+        txn.source_row_hash = new_hash
 
     await db.commit()
 
-    if old_holding is not None and new_holding is not None and old_holding.id == new_holding.id:
-        await adjust_wallet_balance(db, new_holding, txn.amount - old_amount, txn.txn_date)
-    else:
+    adjustments: list[tuple[Holding, Decimal, date]] = []
+    for leg, old_account_id, old_amount, old_date in old_states:
+        if (leg.account_id, leg.amount, leg.txn_date) == (old_account_id, old_amount, old_date):
+            continue
+        old_holding = holdings_by_id.get(old_account_id)
         if old_holding is not None:
-            await adjust_wallet_balance(db, old_holding, -old_amount, old_date)
+            # Reverse the old leg's wallet effect at its old date ...
+            adjustments.append((old_holding, -old_amount, old_date))
+        new_holding = holdings_by_id.get(leg.account_id)
         if new_holding is not None:
-            await adjust_wallet_balance(db, new_holding, txn.amount, txn.txn_date)
+            # ... then apply the post-edit leg at its new date.
+            adjustments.append((new_holding, leg.amount, leg.txn_date))
+    for holding, delta, dt in adjustments:
+        await adjust_wallet_balance(db, holding, delta, dt)
 
     await db.refresh(txn)
     return txn

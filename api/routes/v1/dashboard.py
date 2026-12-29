@@ -1,4 +1,4 @@
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, case, func, select, text
 
 from api.core.deps import DB, PersonID
 from api.models.holdings import Holding
@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from api.repos.holdings import ACCOUNT_TYPES, get_latest_valuations, holding_to_read
 from api.schemas.dashboard import DashboardSummary, MonthlySpend
+from api.schemas.spend import total_spend_from_raw_nets
 from api.schemas.transactions import TransactionRead
 from api.services.counterparty import total_balances
 from fastapi import APIRouter
@@ -29,46 +30,74 @@ _HIDE_CC_PAYMENT_ACK = and_(Transaction.txn_type == TxnType.cc_payment, Transact
 
 @router.get("/summary", response_model=DashboardSummary)
 async def get_summary(db: DB, person_id: PersonID):
-    # Monthly cash flow — last 12 months. Spend and income use the same
-    # exclusion filter and sign conventions as /v1/spend (income = positive
-    # amounts on non-excluded types), so the two pages never disagree.
-    monthly_q = await db.execute(
-        select(
-            func.to_char(Transaction.txn_date, "YYYY-MM").label("month"),
-            func.coalesce(
-                func.sum(Transaction.amount).filter(Transaction.amount < 0), 0
-            ).label("total"),
-            func.coalesce(
-                func.sum(Transaction.amount).filter(
-                    and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund)
-                ),
-                0,
-            ).label("refunds"),
-            func.coalesce(
-                func.sum(Transaction.amount).filter(
-                    and_(Transaction.amount > 0, Transaction.txn_type != TxnType.refund)
-                ),
-                0,
-            ).label("income"),
-            # txn_count keeps its historical meaning: number of spend rows.
-            func.count().filter(Transaction.amount < 0).label("txn_count"),
-        )
+    # Monthly cash flow — last 12 months. Spend uses the same net-per-category
+    # convention as /v1/spend (positive refunds netted into their effective
+    # category, clamped at 0, total = sum of category totals) so the two pages
+    # always agree. Income = positive amounts on non-excluded, non-refund types.
+    month_expr = func.to_char(Transaction.txn_date, "YYYY-MM")
+    eff_cat = func.coalesce(Transaction.user_category, Transaction.category)
+
+    month_rows = await db.execute(
+        select(month_expr.label("month"))
         .where(Transaction.person_id == person_id)
         .where(Transaction.txn_type.notin_(_EXCLUDED_FROM_SPEND))
         .where(Transaction.nature.is_(None))
-        .group_by(text("month"))
+        .group_by(month_expr)
         .order_by(text("month DESC"))
         .limit(12)
     )
-    monthly_spend = [
-        MonthlySpend(
-            month=r.month,
-            total=max(Decimal(0), abs(r.total) - r.refunds),
-            income=r.income,
-            txn_count=r.txn_count,
+    months = [r.month for r in month_rows.all()]
+
+    monthly_spend: list[MonthlySpend] = []
+    if months:
+        rows_q = await db.execute(
+            select(
+                month_expr.label("month"),
+                eff_cat.label("category"),
+                func.coalesce(
+                    func.sum(case((Transaction.amount < 0, Transaction.amount), else_=0)), 0
+                ).label("neg"),
+                func.coalesce(
+                    func.sum(case((
+                        and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+                        Transaction.amount,
+                    ), else_=0)),
+                    0,
+                ).label("refunds"),
+                func.coalesce(
+                    func.sum(case((
+                        and_(Transaction.amount > 0, Transaction.txn_type != TxnType.refund),
+                        Transaction.amount,
+                    ), else_=0)),
+                    0,
+                ).label("income"),
+                # txn_count keeps its historical meaning: number of spend rows.
+                func.count().filter(Transaction.amount < 0).label("txn_count"),
+            )
+            .where(Transaction.person_id == person_id)
+            .where(Transaction.txn_type.notin_(_EXCLUDED_FROM_SPEND))
+            .where(Transaction.nature.is_(None))
+            .where(month_expr.in_(months))
+            .group_by(month_expr, eff_cat)
         )
-        for r in reversed(monthly_q.all())
-    ]
+        per_month: dict[str, dict] = {}
+        for r in rows_q.all():
+            bucket = per_month.setdefault(
+                r.month, {"raw_nets": [], "income": Decimal(0), "txn_count": 0}
+            )
+            bucket["raw_nets"].append(
+                Decimal(str(r.neg or 0)) + Decimal(str(r.refunds or 0))
+            )
+            bucket["income"] += Decimal(str(r.income or 0))
+            bucket["txn_count"] += int(r.txn_count or 0)
+        for month in sorted(per_month):
+            bucket = per_month[month]
+            monthly_spend.append(MonthlySpend(
+                month=month,
+                total=total_spend_from_raw_nets(bucket["raw_nets"]),
+                income=bucket["income"],
+                txn_count=bucket["txn_count"],
+            ))
 
     # Recent transactions — raw activity feed, every type (mirrors the ledger),
     # except the cc_payment "received" acknowledgment leg (see _HIDE_CC_PAYMENT_ACK).

@@ -53,7 +53,15 @@ async def sync_indmoney_connection(db: AsyncSession, conn: Connection) -> dict:
         )
 
     holdings = await fetch_us_stock_holdings(access_token)
-    return await sync_indmoney_us_stocks(db, conn.person_id, holdings, as_of=None)
+    # A payload from one IndMoney connection cannot authoritatively speak for
+    # holdings created by another connection for the same person, so only
+    # reconcile when this is the person's sole IndMoney connection.
+    conns = await connections_repo.list_for_person(db, conn.person_id)
+    indmoney_conns = [c for c in conns if c.provider == "indmoney"]
+    single_connection = len(indmoney_conns) <= 1
+    return await sync_indmoney_us_stocks(
+        db, conn.person_id, holdings, as_of=None, reconcile=single_connection
+    )
 
 
 async def run_indmoney_networth_job() -> None:

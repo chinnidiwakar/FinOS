@@ -17,6 +17,16 @@ class Settings(BaseSettings):
     # Optional comma-separated list of additional allowed CORS origins
     cors_origins: str = ""
 
+    # Comma-separated list of reverse-proxy IPs / CIDRs that are trusted to
+    # supply X-Forwarded-For / X-Real-IP. Requests arriving directly from any
+    # other peer have their forwarding headers ignored (prevents spoofing).
+    # Example: "10.0.0.0/8,172.16.0.0/12,::1/128"
+    trusted_proxies: str = ""
+
+    # Rate limiter storage backend. Empty = reuse REDIS_URL (shared across
+    # workers). "memory://" is accepted for single-process tests/dev.
+    rate_limit_storage_uri: str = ""
+
     # Shared secret for SMS/email ingest endpoint (Android app → FinOS)
     # Generate: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
     sms_ingest_api_key: str = ""
@@ -73,6 +83,8 @@ class Settings(BaseSettings):
             self.google_oauth_client_id = self.gmail_client_id
         if not self.google_oauth_client_secret:
             self.google_oauth_client_secret = self.gmail_client_secret
+        if not self.rate_limit_storage_uri:
+            self.rate_limit_storage_uri = self.redis_url
         return self
 
 

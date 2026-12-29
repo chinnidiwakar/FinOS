@@ -9,7 +9,7 @@ with source="gold_price_api" so they're distinguishable from a manual entry.
 
 import logging
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import httpx
 from sqlalchemy import select
@@ -183,13 +183,34 @@ async def apply_auto_valuation(
 
 # ── Daily job ─────────────────────────────────────────────────────────────────────
 
+def _should_price(meta: dict | None, silver_available: bool) -> bool:
+    """Pure predicate: does this holding have a priceable weight/rate?"""
+    meta = meta or {}
+    raw_qty = meta.get("quantity_grams")
+    if raw_qty is None:
+        return False
+    try:
+        qty = Decimal(str(raw_qty))
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+    if qty <= 0:
+        return False
+    metal = str(meta.get("metal") or "gold").lower()
+    if metal == "silver" and not silver_available:
+        return False
+    return True
+
+
 async def run_gold_price_job() -> None:
     """
     APScheduler entry point — auto-price every gold/silver holding with
     quantity_grams set, across all persons. Fetches rates ONCE per run.
+
+    Each holding is priced in its own fresh AsyncSessionLocal session with
+    per-holding catch/log/rollback, so one bad row can never poison or roll
+    back the rest of the run.
     """
     from api.core.database import AsyncSessionLocal
-    from api.repos.persons import list_persons
 
     try:
         price_24k = await fetch_india_24k_price_per_gram()
@@ -201,28 +222,47 @@ async def run_gold_price_job() -> None:
         silver_999 = await fetch_india_silver_price_per_gram()
     except Exception:
         silver_999 = None
+    silver_available = silver_999 is not None
 
-    async with AsyncSessionLocal() as db:
-        persons = await list_persons(db)
-        priced = 0
-        for person in persons:
+    # Short read session: collect only holding IDs. Never hold this session
+    # open while pricing/writing (each holding gets its own session below).
+    try:
+        async with AsyncSessionLocal() as db:
             result = await db.execute(
-                select(Holding).where(
-                    Holding.person_id == person.id,
+                select(Holding.id).where(
                     Holding.holding_type == "gold",
                     Holding.is_active,
                 )
             )
-            for holding in result.scalars():
-                if not holding.metadata_.get("quantity_grams"):
+            holding_ids = list(result.scalars().all())
+    except Exception:
+        logger.exception("gold price job: failed to list holdings — skipping run")
+        return
+
+    priced = skipped = failed = 0
+    for holding_id in holding_ids:
+        async with AsyncSessionLocal() as db:
+            try:
+                holding = await db.get(Holding, holding_id)
+                if holding is None or not holding.is_active or holding.holding_type != "gold":
+                    skipped += 1
                     continue
-                if str(holding.metadata_.get("metal") or "gold").lower() == "silver" and silver_999 is None:
+                if not _should_price(holding.metadata_ or {}, silver_available):
+                    skipped += 1
                     continue
+                await apply_auto_valuation(
+                    db, holding, price_24k=price_24k, silver_999=silver_999
+                )
+                await db.commit()
+                priced += 1
+            except Exception:
+                failed += 1
+                logger.exception("gold price job: failed for holding %s", holding_id)
                 try:
-                    await apply_auto_valuation(db, holding, price_24k=price_24k, silver_999=silver_999)
-                    priced += 1
+                    await db.rollback()
                 except Exception:
-                    logger.exception("gold price job: failed for holding %s", holding.id)
-        if priced:
-            await db.commit()
-    logger.info("gold price job: priced %d gold/silver holding(s)", priced)
+                    pass
+    logger.info(
+        "gold price job: priced %d gold/silver holding(s), skipped=%d failed=%d",
+        priced, skipped, failed,
+    )

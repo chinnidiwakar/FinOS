@@ -24,13 +24,27 @@
 No profile-switching / impersonation — removed in 2026-06-07 auth revamp.
 
 ## Key endpoints
-- `POST /v1/auth/signup`         — invite-code gated; creates account + session
-- `POST /v1/auth/login`          — email+password; rate limited 10/min per IP
+- `POST /v1/auth/signup`         — invite-code gated; creates account + session; 5/min per client IP
+- `POST /v1/auth/login`          — email+password; rate limited 10/min per client IP
 - `POST /v1/auth/logout`         — invalidate session
-- `POST /v1/auth/change-password` — requires current session + current_password
+- `POST /v1/auth/change-password` — requires current session + current_password; 5/min per client IP
+- `POST /v1/mfa/setup|enable|disable` — 5/min per client IP
+- `POST /v1/mfa/verify-login`    — 10/min per client IP
 - `GET  /v1/auth/me`             — returns `{id, name, email, role, is_active}`
 - `GET  /v1/persons`             — admin: list all users
 - `PATCH /v1/persons/{id}`       — admin: toggle `is_active`
+
+## Rate limiting (`api/core/rate_limit.py`)
+- One shared slowapi `Limiter` (imported by `api/main.py`, `auth.py`, `mfa.py`)
+  backed by `RATE_LIMIT_STORAGE_URI`, defaulting to `REDIS_URL`; fails open
+  (`swallow_errors=True`) if Redis is unavailable.
+- Client IP: `X-Forwarded-For` / `X-Real-IP` are trusted only when the TCP peer
+  is inside `TRUSTED_PROXIES` (comma-separated IP/CIDR). XFF is walked
+  right-to-left past trusted hops; malformed hops fall back to the last trusted
+  hop. Direct clients cannot spoof headers.
+- Production nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for` and/or
+  `X-Real-IP $remote_addr`, and its IP/CIDR must be in `TRUSTED_PROXIES`.
+  Otherwise all users share the proxy IP's bucket.
 
 ## Invite code
 Set `SIGNUP_CODE` in `.env`. Empty = signup disabled.

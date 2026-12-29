@@ -216,7 +216,9 @@ async def test_spend_summary_nets_refunds_and_excludes_from_income(db_session, a
     db_session.add_all([
         _txn(person, holding, amount=Decimal("-20410.00"), txn_type=TxnType.standard, category="Shopping"),
         _txn(person, holding, amount=Decimal("-3400.00"),  txn_type=TxnType.standard, category="EMI"),
-        _txn(person, holding, amount=Decimal("20410.00"),  txn_type=TxnType.refund,   category="Refund"),
+        # Refund in the same effective category nets against that category's
+        # expense (per-category net convention — see api/schemas/spend.py).
+        _txn(person, holding, amount=Decimal("20410.00"),  txn_type=TxnType.refund,   category="Shopping"),
         _txn(person, holding, amount=Decimal("50000.00"),  txn_type=TxnType.standard, category="Salary"),
     ])
     await db_session.commit()
@@ -224,3 +226,8 @@ async def test_spend_summary_nets_refunds_and_excludes_from_income(db_session, a
     summary = await get_spend_summary(db_session, person.id, "2026-04")
     assert summary.total_spend == Decimal("3400.00")
     assert summary.total_income == Decimal("50000.00")
+    by_cat = {c.category: c for c in summary.categories}
+    assert by_cat["Shopping"].total == Decimal("0.00")
+    assert by_cat["EMI"].total == Decimal("3400.00")
+    assert sum(c.total for c in summary.categories) == summary.total_spend
+    assert all(c.pct <= 100.0 for c in summary.categories)

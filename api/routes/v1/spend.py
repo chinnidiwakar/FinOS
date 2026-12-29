@@ -12,8 +12,15 @@ from api.schemas.spend import (
     BreakdownRow,
     CashflowSummary,
     CategorySpend,
+    DailySpend,
     RecurringTransaction,
     SpendSummary,
+    ZERO,
+    category_net_total,
+    category_pct,
+    net_category_totals,
+    net_daily_spend_by_category,
+    total_spend_from_raw_nets,
 )
 from api.schemas.transactions import PaginatedTransactions, resolve_txn_type
 from api.services.recurring import normalize_merchant
@@ -57,19 +64,43 @@ def _prev_month(month: str) -> str:
 
 
 def _category_rows(
-    rows, total_abs: Decimal, prev_by_cat: dict[str, Decimal]
+    expense_rows, refund_by_cat: dict[str, Decimal], prev_by_cat: dict[str, Decimal]
 ) -> list[CategorySpend]:
-    result = []
-    for r in rows:
-        amt = abs(r.total)
+    """Build net-per-category rows; total_spend = sum of clamped category totals."""
+    expense_by_cat: dict[str, Decimal] = {}
+    info: dict[str, tuple[int, int]] = {}
+    for r in expense_rows:
         cat_name = r.category or "Uncategorized"
+        expense_by_cat[cat_name] = Decimal(str(r.total or 0))
+        info[cat_name] = (r.txn_count or 0, r.user_set_count or 0)
+
+    totals = net_category_totals(expense_by_cat, refund_by_cat)
+    total_spend = sum(totals.values(), ZERO)
+    result = []
+    for cat_name, amt in sorted(totals.items(), key=lambda kv: kv[1], reverse=True):
+        txn_count, user_set_count = info.get(cat_name, (0, 0))
         result.append(CategorySpend(
             category=cat_name,
             total=amt,
-            txn_count=r.txn_count,
-            user_set_count=r.user_set_count,
-            pct=float(amt / total_abs * 100) if total_abs else 0.0,
+            txn_count=txn_count,
+            user_set_count=user_set_count,
+            pct=category_pct(amt, total_spend),
             prev_total=prev_by_cat.get(cat_name, Decimal(0)),
+        ))
+    return result
+
+
+def _income_category_rows(income_rows, total_income: Decimal) -> list[CategorySpend]:
+    result = []
+    for r in income_rows:
+        amt = abs(Decimal(str(r.total or 0)))
+        result.append(CategorySpend(
+            category=r.category or "Uncategorized",
+            total=amt,
+            txn_count=r.txn_count or 0,
+            user_set_count=r.user_set_count or 0,
+            pct=category_pct(amt, total_income),
+            prev_total=Decimal(0),
         ))
     return result
 
@@ -102,6 +133,23 @@ async def get_spend_summary(
             .order_by(func.sum(Transaction.amount))
         )
 
+    def _refund_by_cat(date_start, date_end):
+        # Positive refunds only. Negative refund rows (refund reversals) stay
+        # in the negative-expense query above as spend.
+        return (
+            select(
+                _EFFECTIVE_CAT.label("category"),
+                func.sum(Transaction.amount).label("total"),
+            )
+            .where(Transaction.person_id == person_id)
+            .where(Transaction.txn_type == TxnType.refund)
+            .where(Transaction.nature.is_(None))
+            .where(Transaction.txn_date >= date_start)
+            .where(Transaction.txn_date <= date_end)
+            .where(Transaction.amount > 0)
+            .group_by(_EFFECTIVE_CAT)
+        )
+
     def _income_by_cat(date_start, date_end):
         return (
             select(
@@ -120,75 +168,101 @@ async def get_spend_summary(
             .order_by(func.sum(Transaction.amount).desc())
         )
 
-    async def _refund_total(date_start, date_end) -> Decimal:
-        q = await db.execute(
-            select(func.coalesce(func.sum(Transaction.amount), 0))
+    def _expense_by_day(date_start, date_end):
+        return (
+            select(
+                Transaction.txn_date.label("day"),
+                _EFFECTIVE_CAT.label("category"),
+                func.sum(Transaction.amount).label("total"),
+            )
+            .where(Transaction.person_id == person_id)
+            .where(Transaction.txn_type.notin_(_EXCLUDED))
+            .where(Transaction.nature.is_(None))
+            .where(Transaction.txn_date >= date_start)
+            .where(Transaction.txn_date <= date_end)
+            .where(Transaction.amount < 0)
+            .group_by(Transaction.txn_date, _EFFECTIVE_CAT)
+        )
+
+    def _refund_by_day(date_start, date_end):
+        return (
+            select(
+                Transaction.txn_date.label("day"),
+                _EFFECTIVE_CAT.label("category"),
+                func.sum(Transaction.amount).label("total"),
+            )
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type == TxnType.refund)
             .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= date_start)
             .where(Transaction.txn_date <= date_end)
             .where(Transaction.amount > 0)
+            .group_by(Transaction.txn_date, _EFFECTIVE_CAT)
         )
-        return Decimal(str(q.scalar_one() or 0))
+
+    async def _month_cat_maps(date_start, date_end):
+        expense_rows = (await db.execute(_expense_by_cat(date_start, date_end))).all()
+        refund_rows = (await db.execute(_refund_by_cat(date_start, date_end))).all()
+        expense_by_cat = {
+            (r.category or "Uncategorized"): Decimal(str(r.total or 0))
+            for r in expense_rows
+        }
+        refund_by_cat = {
+            (r.category or "Uncategorized"): Decimal(str(r.total or 0))
+            for r in refund_rows
+        }
+        totals = net_category_totals(expense_by_cat, refund_by_cat)
+        total = total_spend_from_raw_nets(
+            expense_by_cat.get(k, ZERO) + refund_by_cat.get(k, ZERO)
+            for k in totals
+        )
+        return expense_rows, refund_by_cat, totals, total
 
     # Current month
-    expense_q = await db.execute(_expense_by_cat(start, end))
-    expense_rows = expense_q.all()
-    cur_refunds = await _refund_total(start, end)
-    total_spend = max(Decimal(0), abs(sum(r.total for r in expense_rows)) - cur_refunds)
+    expense_rows, cur_refunds_by_cat, _cur_totals, total_spend = await _month_cat_maps(
+        start, end
+    )
 
     income_q = await db.execute(_income_by_cat(start, end))
     income_rows = income_q.all()
     total_income = sum(r.total for r in income_rows)
 
-    # Previous month (for deltas)
-    prev_expense_q = await db.execute(_expense_by_cat(prev_start, prev_end))
-    prev_expense_rows = prev_expense_q.all()
-    prev_refunds = await _refund_total(prev_start, prev_end)
-    prev_total_spend = max(Decimal(0), abs(sum(r.total for r in prev_expense_rows)) - prev_refunds)
-    prev_by_cat: dict[str, Decimal] = {
-        (r.category or "Uncategorized"): abs(r.total) for r in prev_expense_rows
-    }
+    # Previous month (for deltas) — same net-per-category convention.
+    prev_expense_rows, prev_refunds_by_cat, prev_by_cat, prev_total_spend = await _month_cat_maps(
+        prev_start, prev_end
+    )
 
     prev_income_q = await db.execute(_income_by_cat(prev_start, prev_end))
     prev_income_rows = prev_income_q.all()
     prev_total_income = sum(r.total for r in prev_income_rows)
 
-    # Daily spend — current month
-    daily_q = await db.execute(
-        select(
-            Transaction.txn_date.label("day"),
-            func.sum(func.abs(Transaction.amount)).label("total"),
-        )
-        .where(Transaction.person_id == person_id)
-        .where(Transaction.txn_type.notin_(_EXCLUDED))
-        .where(Transaction.nature.is_(None))
-        .where(Transaction.txn_date >= start)
-        .where(Transaction.txn_date <= end)
-        .where(Transaction.amount < 0)
-        .group_by(Transaction.txn_date)
-        .order_by(Transaction.txn_date)
-    )
-    from api.schemas.spend import DailySpend
-    daily_spend = [DailySpend(day=r.day, total=r.total) for r in daily_q.all()]
+    # Daily spend — current month (net per category/day, clamped at 0)
+    daily_expense = {
+        (r.day, r.category or "Uncategorized"): Decimal(str(r.total or 0))
+        for r in (await db.execute(_expense_by_day(start, end))).all()
+    }
+    daily_refund = {
+        (r.day, r.category or "Uncategorized"): Decimal(str(r.total or 0))
+        for r in (await db.execute(_refund_by_day(start, end))).all()
+    }
+    daily_spend = [
+        DailySpend(day=day, total=total)
+        for day, total in net_daily_spend_by_category(daily_expense, daily_refund)
+    ]
 
     # Daily spend — previous month
-    prev_daily_q = await db.execute(
-        select(
-            Transaction.txn_date.label("day"),
-            func.sum(func.abs(Transaction.amount)).label("total"),
-        )
-        .where(Transaction.person_id == person_id)
-        .where(Transaction.txn_type.notin_(_EXCLUDED))
-        .where(Transaction.nature.is_(None))
-        .where(Transaction.txn_date >= prev_start)
-        .where(Transaction.txn_date <= prev_end)
-        .where(Transaction.amount < 0)
-        .group_by(Transaction.txn_date)
-        .order_by(Transaction.txn_date)
-    )
-    prev_daily_spend = [DailySpend(day=r.day, total=r.total) for r in prev_daily_q.all()]
+    prev_daily_expense = {
+        (r.day, r.category or "Uncategorized"): Decimal(str(r.total or 0))
+        for r in (await db.execute(_expense_by_day(prev_start, prev_end))).all()
+    }
+    prev_daily_refund = {
+        (r.day, r.category or "Uncategorized"): Decimal(str(r.total or 0))
+        for r in (await db.execute(_refund_by_day(prev_start, prev_end))).all()
+    }
+    prev_daily_spend = [
+        DailySpend(day=day, total=total)
+        for day, total in net_daily_spend_by_category(prev_daily_expense, prev_daily_refund)
+    ]
 
     # Provisional SMS rows (is_pending=True in current month)
     prov_q = await db.execute(
@@ -244,8 +318,8 @@ async def get_spend_summary(
         auto_cat_count=counts.auto_cat or 0,
         user_cat_count=counts.user_cat or 0,
         review_count=counts.review or 0,
-        categories=_category_rows(expense_rows, total_spend, prev_by_cat),
-        income_categories=_category_rows(income_rows, total_income, {}),
+        categories=_category_rows(expense_rows, cur_refunds_by_cat, prev_by_cat),
+        income_categories=_income_category_rows(income_rows, total_income),
     )
 
 
@@ -281,24 +355,61 @@ async def get_cashflow(
     )
     out_rows = out_q.all()
 
-    # Collapse raw txn_types into the four allocation buckets. Anything not
-    # explicitly investment/transfer/cc_payment (standard, loan_payment, refund)
-    # is real spend → "expense", matching _EXCLUDED in the summary.
-    def _bucket(t: TxnType) -> str:
+    # Collapse raw txn_types into non-expense buckets. Expense rows are netted
+    # separately below so the Expenses bucket equals SpendSummary.total_spend.
+    def _non_expense_bucket(t: TxnType) -> str | None:
         if t == TxnType.investment:
             return "investment"
         if t == TxnType.transfer:
             return "transfer"
         if t == TxnType.cc_payment:
             return "cc_payment"
-        return "expense"
+        return None
 
     agg: dict[str, list] = {}  # key -> [total, txn_count]
+    expense_out_count = 0
     for r in out_rows:
-        key = _bucket(r.txn_type)
+        key = _non_expense_bucket(r.txn_type)
+        if key is None:
+            expense_out_count += int(r.txn_count or 0)
+            continue
         slot = agg.setdefault(key, [Decimal(0), 0])
-        slot[0] += r.total
+        slot[0] += Decimal(str(r.total or 0))
         slot[1] += r.txn_count
+
+    # Net expense bucket per effective category (same clamp convention as the
+    # spend summary: positive refunds reduce their own category, clamped >= 0).
+    exp_rows_q = await db.execute(
+        select(
+            _EFFECTIVE_CAT.label("category"),
+            func.coalesce(
+                func.sum(case((Transaction.amount < 0, Transaction.amount), else_=0)), 0
+            ).label("neg"),
+            func.coalesce(
+                func.sum(case((
+                    and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+                    Transaction.amount,
+                ), else_=0)),
+                0,
+            ).label("refunds"),
+        )
+        .where(Transaction.person_id == person_id)
+        .where(Transaction.nature.is_(None))
+        .where(Transaction.txn_date >= start)
+        .where(Transaction.txn_date <= end)
+        .where(Transaction.txn_type.notin_(_EXCLUDED))
+        .where(or_(
+            Transaction.amount < 0,
+            and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+        ))
+        .group_by(_EFFECTIVE_CAT)
+    )
+    expense_net = total_spend_from_raw_nets(
+        Decimal(str(r.neg or 0)) + Decimal(str(r.refunds or 0))
+        for r in exp_rows_q.all()
+    )
+    if expense_net > 0 or expense_out_count > 0:
+        agg["expense"] = [expense_net, expense_out_count]
 
     # cc_payment settles an already-counted CC balance — exclude from total
     total_out = sum(v[0] for k, v in agg.items() if k != "cc_payment")
@@ -388,26 +499,46 @@ async def get_breakdown(
 
     if group_by == "subcategory":
         eff_sub = func.coalesce(Transaction.user_subcategory, Transaction.subcategory)
+        label_expr = func.coalesce(eff_sub, "Other")
         q = await db.execute(
             select(
-                func.coalesce(eff_sub, "Other").label("label"),
-                func.sum(func.abs(Transaction.amount)).label("total"),
-                func.count().label("txn_count"),
+                label_expr.label("label"),
+                func.coalesce(
+                    func.sum(case((Transaction.amount < 0, Transaction.amount), else_=0)), 0
+                ).label("neg"),
+                func.coalesce(
+                    func.sum(case((
+                        and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+                        Transaction.amount,
+                    ), else_=0)),
+                    0,
+                ).label("refunds"),
+                func.count().filter(Transaction.amount < 0).label("txn_count"),
             )
             .where(Transaction.person_id == person_id)
             .where(Transaction.txn_type.notin_(_EXCLUDED))
             .where(Transaction.nature.is_(None))
             .where(Transaction.txn_date >= start)
             .where(Transaction.txn_date <= end)
-            .where(Transaction.amount < 0)
+            .where(or_(
+                Transaction.amount < 0,
+                and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+            ))
             .where(_EFFECTIVE_CAT == category if category else True)
-            .group_by(func.coalesce(eff_sub, "Other"))
-            .order_by(func.sum(func.abs(Transaction.amount)).desc())
-            .limit(limit)
+            .group_by(label_expr)
         )
-        return [BreakdownRow(label=r.label, total=r.total, txn_count=r.txn_count) for r in q.all()]
+        rows = [
+            (r.label, category_net_total(Decimal(str(r.neg or 0)), Decimal(str(r.refunds or 0))), int(r.txn_count or 0))
+            for r in q.all()
+        ]
+        rows = [row for row in rows if row[1] > 0]
+        rows.sort(key=lambda row: row[1], reverse=True)
+        return [
+            BreakdownRow(label=label, total=total, txn_count=count)
+            for label, total, count in rows[:limit]
+        ]
 
-    # group_by == "merchant": load rows and normalize in Python
+    # group_by == "merchant": load expense + refund rows and normalize in Python
     # (SQL regex normalizer can't handle the embedded-newline formats in this dataset)
     rows_q = await db.execute(
         select(Transaction.description_raw, Transaction.amount)
@@ -416,16 +547,26 @@ async def get_breakdown(
         .where(Transaction.nature.is_(None))
         .where(Transaction.txn_date >= start)
         .where(Transaction.txn_date <= end)
-        .where(Transaction.amount < 0)
+        .where(or_(
+            Transaction.amount < 0,
+            and_(Transaction.amount > 0, Transaction.txn_type == TxnType.refund),
+        ))
         .where(_EFFECTIVE_CAT == category if category else True)
     )
-    merchant_totals: dict[str, tuple[Decimal, int]] = {}
+    merchant_nets: dict[str, Decimal] = {}
+    merchant_counts: dict[str, int] = {}
     for r in rows_q.all():
         norm = normalize_merchant(r.description_raw)
         key = norm[1] if norm else "Other"
-        prev_total, prev_count = merchant_totals.get(key, (Decimal(0), 0))
-        merchant_totals[key] = (prev_total + abs(Decimal(str(r.amount))), prev_count + 1)
+        merchant_nets[key] = merchant_nets.get(key, Decimal(0)) + Decimal(str(r.amount))
+        if Decimal(str(r.amount)) < 0:
+            merchant_counts[key] = merchant_counts.get(key, 0) + 1
 
+    merchant_totals: dict[str, tuple[Decimal, int]] = {}
+    for key, raw_net in merchant_nets.items():
+        total = max(Decimal(0), -raw_net)
+        if total > 0:
+            merchant_totals[key] = (total, merchant_counts.get(key, 0))
     sorted_merchants = sorted(merchant_totals.items(), key=lambda x: x[1][0], reverse=True)
     return [
         BreakdownRow(label=k, total=v[0], txn_count=v[1])

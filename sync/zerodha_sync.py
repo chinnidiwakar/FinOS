@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models.holdings import Holding
 from api.repos.holdings import upsert_holding_valuation
+from api.services.holding_reconcile import merge_metadata, reconcile_provider_holdings
 
 logger = logging.getLogger(__name__)
 
@@ -173,10 +174,24 @@ async def sync_zerodha(
 
     created = updated = skipped = stocks_count = mf_count = 0
     total_invested = total_current = 0.0
+    malformed_equity = malformed_mf = False
+    seen_equity: set[UUID] = set()
+    seen_mf: set[UUID] = set()
 
     # ── 1. Stocks & ETFs (/portfolio/holdings) ────────────────────────────────
     for row in equity_rows:
-        qty = float(row.get("quantity") or 0) + float(row.get("t1_quantity") or 0)
+        if not isinstance(row, dict):
+            skipped += 1
+            malformed_equity = True
+            continue
+        try:
+            qty = float(row.get("quantity") or 0) + float(row.get("t1_quantity") or 0)
+        except (TypeError, ValueError):
+            skipped += 1
+            malformed_equity = True
+            continue
+        # Zero quantity is a sold position (Kite keeps it in the payload) —
+        # skipped here, and therefore deactivated by reconciliation below.
         if qty <= 0:
             skipped += 1
             continue
@@ -185,10 +200,16 @@ async def sync_zerodha(
         symbol = (row.get("tradingsymbol") or "").strip()
         if not isin and not symbol:
             skipped += 1
+            malformed_equity = True
             continue
 
-        avg_px = float(row.get("average_price") or 0)
-        ltp = float(row.get("last_price") or 0)
+        try:
+            avg_px = float(row.get("average_price") or 0)
+            ltp = float(row.get("last_price") or 0)
+        except (TypeError, ValueError):
+            skipped += 1
+            malformed_equity = True
+            continue
         invested = round(qty * avg_px, 2)
         current = round(qty * ltp, 2) if ltp > 0 else 0.0
         pnl = float(row.get("pnl")) if row.get("pnl") is not None else round(current - invested, 2)
@@ -219,7 +240,7 @@ async def sync_zerodha(
                 institution="Zerodha",
                 currency="INR",
                 is_asset=True,
-                metadata_=meta,
+                metadata_=merge_metadata({}, meta, "zerodha"),
             )
             session.add(holding)
             await session.flush()
@@ -227,8 +248,9 @@ async def sync_zerodha(
         else:
             holding.holding_type = h_type
             holding.institution = "Zerodha"
-            holding.metadata_ = meta
+            holding.metadata_ = merge_metadata(holding.metadata_ or {}, meta, "zerodha")
             updated += 1
+        seen_equity.add(holding.id)
 
         if current > 0:
             await upsert_holding_valuation(
@@ -240,7 +262,16 @@ async def sync_zerodha(
 
     # ── 2. Coin Mutual Funds (/mf/holdings) ───────────────────────────────────
     for row in mf_rows:
-        units = float(row.get("quantity") or 0)
+        if not isinstance(row, dict):
+            skipped += 1
+            malformed_mf = True
+            continue
+        try:
+            units = float(row.get("quantity") or 0)
+        except (TypeError, ValueError):
+            skipped += 1
+            malformed_mf = True
+            continue
         if units <= 0:
             skipped += 1
             continue
@@ -248,11 +279,20 @@ async def sync_zerodha(
         folio = str(row.get("folio") or "").strip()
         tradingsymbol = str(row.get("tradingsymbol") or "").strip()
         fund_name = (row.get("fund") or tradingsymbol or "Mutual Fund").strip()
+        if not folio and not tradingsymbol and not row.get("fund"):
+            skipped += 1
+            malformed_mf = True
+            continue
         isin = tradingsymbol if tradingsymbol.upper().startswith("INF") else ""
         dedup_key = isin or f"zerodha:{folio}:{tradingsymbol or fund_name}"
 
-        avg_nav = float(row.get("average_price") or 0)
-        nav = float(row.get("last_price") or 0)
+        try:
+            avg_nav = float(row.get("average_price") or 0)
+            nav = float(row.get("last_price") or 0)
+        except (TypeError, ValueError):
+            skipped += 1
+            malformed_mf = True
+            continue
         invested = round(units * avg_nav, 2)
         current = round(units * nav, 2) if nav > 0 else 0.0
         nav_date = str(row.get("last_price_date") or as_of)
@@ -286,7 +326,7 @@ async def sync_zerodha(
                 institution="Zerodha Coin",
                 currency="INR",
                 is_asset=True,
-                metadata_=meta,
+                metadata_=merge_metadata({}, meta, "zerodha"),
             )
             session.add(holding)
             await session.flush()
@@ -295,8 +335,9 @@ async def sync_zerodha(
             holding.holding_type = "mutual_fund"
             holding.nickname = fund_name
             holding.institution = "Zerodha Coin"
-            holding.metadata_ = meta
+            holding.metadata_ = merge_metadata(holding.metadata_ or {}, meta, "zerodha")
             updated += 1
+        seen_mf.add(holding.id)
 
         if current > 0:
             await upsert_holding_valuation(
@@ -307,15 +348,45 @@ async def sync_zerodha(
         mf_count += 1
 
     await session.commit()
+
+    deactivated = reactivated = 0
+    for scope_types, seen_scope, malformed_scope, payload_rows in (
+        (("stock", "etf"), seen_equity, malformed_equity, equity_rows),
+        (("mutual_fund",), seen_mf, malformed_mf, mf_rows),
+    ):
+        try:
+            recon = await reconcile_provider_holdings(
+                session,
+                person_id,
+                provider="zerodha",
+                holding_types=scope_types,
+                seen_holding_ids=seen_scope,
+                malformed=malformed_scope,
+                payload_has_rows=bool(payload_rows),
+            )
+            deactivated += recon["deactivated"]
+            reactivated += recon["reactivated"]
+        except Exception:
+            logger.exception(
+                "Zerodha sync: reconciliation failed for person %s scope=%s",
+                person_id, scope_types,
+            )
+            try:
+                await session.rollback()
+            except Exception:
+                pass
+
     total_pnl = round(total_current - total_invested, 2)
     logger.info(
-        "Zerodha sync: stocks=%d mf=%d created=%d updated=%d skipped=%d",
-        stocks_count, mf_count, created, updated, skipped,
+        "Zerodha sync: stocks=%d mf=%d created=%d updated=%d skipped=%d deactivated=%d",
+        stocks_count, mf_count, created, updated, skipped, deactivated,
     )
     return {
         "created": created,
         "updated": updated,
         "skipped": skipped,
+        "deactivated": deactivated,
+        "reactivated": reactivated,
         "stocks_count": stocks_count,
         "mf_count": mf_count,
         "as_of": str(as_of),

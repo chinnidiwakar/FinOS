@@ -16,9 +16,11 @@ from api.models.holdings import Holding, HoldingValuation
 from api.models.persons import Person
 from api.services.gold_price import (
     _price_per_gram_inr,
+    _should_price,
     apply_auto_valuation,
     fetch_india_24k_price_per_gram,
     gold_price_per_gram_inr,
+    run_gold_price_job,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -129,3 +131,128 @@ async def test_fetch_india_24k_price_falls_back_to_first_entry(monkeypatch):
     monkeypatch.setattr("httpx.AsyncClient.get", fake_get)
     price = await fetch_india_24k_price_per_gram("Atlantis")
     assert price == Decimal("14908")
+
+
+# ── _should_price pure predicate + per-holding job isolation ──────────────────
+
+def test_should_price_matrix():
+    assert _should_price({"quantity_grams": 10}, True) is True
+    assert _should_price({"quantity_grams": 10}, False) is True  # gold works without silver
+    assert _should_price({"quantity_grams": 10, "metal": "gold"}, False) is True
+    assert _should_price({"quantity_grams": 10, "metal": "silver"}, True) is True
+    assert _should_price({"quantity_grams": 10, "metal": "silver"}, False) is False
+    assert _should_price({"quantity_grams": 0}, True) is False
+    assert _should_price({"quantity_grams": "not-a-number"}, True) is False
+    assert _should_price({}, True) is False
+    assert _should_price(None, True) is False
+
+
+class _FakeSessionLocal:
+    def __init__(self, factory):
+        self._factory = factory
+
+    def __call__(self):
+        return self._factory()
+
+
+async def test_run_gold_price_job_isolates_per_holding_failure(
+    db_session, monkeypatch
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from api.services import gold_price
+
+    person = Person(id=uuid.uuid4(), name="Gold Owner")
+    db_session.add(person)
+    bad = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="gold",
+        nickname="Bad gold", currency="INR", is_asset=True,
+        metadata_={"quantity_grams": 5, "purity": "24K"},
+    )
+    good = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="gold",
+        nickname="Good gold", currency="INR", is_asset=True,
+        metadata_={"quantity_grams": 10, "purity": "22K"},
+    )
+    db_session.add_all([bad, good])
+    await db_session.commit()
+
+    async def fake_fetch(city=None):
+        return _PRICE_24K
+
+    real_apply = gold_price.apply_auto_valuation
+
+    async def flaky_apply(session, holding, price_24k=None, silver_999=None):
+        if holding.id == bad.id:
+            raise RuntimeError("bad holding")
+        return await real_apply(session, holding, price_24k=price_24k, silver_999=silver_999)
+
+    factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr("api.core.database.AsyncSessionLocal", _FakeSessionLocal(factory))
+    monkeypatch.setattr(gold_price, "fetch_india_24k_price_per_gram", fake_fetch)
+    monkeypatch.setattr(gold_price, "apply_auto_valuation", flaky_apply)
+
+    await run_gold_price_job()
+
+    good_rows = (
+        await db_session.execute(
+            select(HoldingValuation).where(HoldingValuation.holding_id == good.id)
+        )
+    ).scalars().all()
+    bad_rows = (
+        await db_session.execute(
+            select(HoldingValuation).where(HoldingValuation.holding_id == bad.id)
+        )
+    ).scalars().all()
+    assert len(good_rows) == 1
+    assert good_rows[0].source == "gold_price_api"
+    assert bad_rows == []
+
+
+async def test_run_gold_price_job_prices_gold_when_silver_fetch_fails(
+    db_session, monkeypatch
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from api.services import gold_price
+
+    person = Person(id=uuid.uuid4(), name="Gold Owner 2")
+    db_session.add(person)
+    gold = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="gold",
+        nickname="Gold", currency="INR", is_asset=True,
+        metadata_={"quantity_grams": 10, "purity": "24K"},
+    )
+    silver = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="gold",
+        nickname="Silver", currency="INR", is_asset=True,
+        metadata_={"quantity_grams": 10, "metal": "silver"},
+    )
+    db_session.add_all([gold, silver])
+    await db_session.commit()
+
+    async def fake_gold(city=None):
+        return _PRICE_24K
+
+    async def failing_silver(city=None):
+        raise RuntimeError("silver feed down")
+
+    factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr("api.core.database.AsyncSessionLocal", _FakeSessionLocal(factory))
+    monkeypatch.setattr(gold_price, "fetch_india_24k_price_per_gram", fake_gold)
+    monkeypatch.setattr(gold_price, "fetch_india_silver_price_per_gram", failing_silver)
+
+    await run_gold_price_job()
+
+    gold_rows = (
+        await db_session.execute(
+            select(HoldingValuation).where(HoldingValuation.holding_id == gold.id)
+        )
+    ).scalars().all()
+    silver_rows = (
+        await db_session.execute(
+            select(HoldingValuation).where(HoldingValuation.holding_id == silver.id)
+        )
+    ).scalars().all()
+    assert len(gold_rows) == 1
+    assert silver_rows == []

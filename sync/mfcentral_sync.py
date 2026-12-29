@@ -112,9 +112,12 @@ async def sync_mfcentral(session: AsyncSession, person_id: UUID) -> dict:
 
     logger.info("mfcentral_sync: person=%s used stored token", person_id)
     holdings = _to_parsed_holdings(result["data"])
-    sync_result = await sync_cams_cas(session, person_id, holdings, as_of=date.today())
+    sync_result = await sync_cams_cas(
+        session, person_id, holdings, as_of=date.today(), provider="mfcentral"
+    )
     logger.info(
-        "mfcentral_sync: person=%s created=%d updated=%d",
+        "mfcentral_sync: person=%s created=%d updated=%d deactivated=%d",
         person_id, sync_result["created"], sync_result["updated"],
+        sync_result.get("deactivated", 0),
     )
     return {"ok": True, **sync_result}

@@ -14,6 +14,7 @@ from sqlalchemy import and_, func, select
 from api.core.deps import DB, PersonID
 from api.models.planning import Budget
 from api.models.transactions import Transaction, TxnType
+from api.schemas.spend import net_category_totals
 
 router = APIRouter()
 
@@ -87,7 +88,25 @@ async def list_budgets(db: DB, person_id: PersonID, month: str | None = Query(de
             .group_by(eff_cat)
         )
     ).all()
-    spent_by_cat = {r.cat: abs(Decimal(str(r.total or 0))) for r in spend_rows if r.cat}
+    refund_rows = (
+        await db.execute(
+            select(eff_cat.label("cat"), func.coalesce(func.sum(Transaction.amount), 0).label("total"))
+            .where(
+                and_(
+                    Transaction.person_id == person_id,
+                    Transaction.txn_date >= start,
+                    Transaction.txn_date <= end,
+                    Transaction.amount > 0,
+                    Transaction.nature.is_(None),
+                    Transaction.txn_type == TxnType.refund,
+                )
+            )
+            .group_by(eff_cat)
+        )
+    ).all()
+    expense_by_cat = {r.cat: Decimal(str(r.total or 0)) for r in spend_rows if r.cat}
+    refund_by_cat = {r.cat: Decimal(str(r.total or 0)) for r in refund_rows if r.cat}
+    spent_by_cat = net_category_totals(expense_by_cat, refund_by_cat)
 
     out: list[BudgetRead] = []
     for b in budgets:

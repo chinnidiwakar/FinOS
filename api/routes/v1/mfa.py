@@ -10,12 +10,11 @@ import pyotp
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import select
 
 from api.core.config import settings
 from api.core.deps import DB
+from api.core.rate_limit import limiter as _limiter
 from api.core.redis import get_redis
 from api.core.session import create_session
 from api.models.persons import Person
@@ -23,7 +22,6 @@ from api.models.sure_advanced import UserMfa
 from api.routes.v1.auth import PersonInfo, _load_session_person, _set_session_cookie
 
 router = APIRouter()
-_limiter = Limiter(key_func=get_remote_address)
 
 MFA_CHALLENGE_PREFIX = "mfa_challenge:"
 MFA_CHALLENGE_TTL = 300  # 5 minutes
@@ -122,6 +120,7 @@ async def mfa_status(request: Request, db: DB):
 
 
 @router.post("/setup", response_model=MfaSetupResponse)
+@_limiter.limit("5/minute")
 async def mfa_setup(request: Request, db: DB):
     person = await _load_session_person(request, db)
     if not person:
@@ -147,6 +146,7 @@ async def mfa_setup(request: Request, db: DB):
 
 
 @router.post("/enable", response_model=MfaEnableResponse)
+@_limiter.limit("5/minute")
 async def mfa_enable(body: MfaCodeRequest, request: Request, db: DB):
     person = await _load_session_person(request, db)
     if not person:
@@ -171,6 +171,7 @@ async def mfa_enable(body: MfaCodeRequest, request: Request, db: DB):
 
 
 @router.post("/disable")
+@_limiter.limit("5/minute")
 async def mfa_disable(body: MfaCodeRequest, request: Request, db: DB):
     person = await _load_session_person(request, db)
     if not person:

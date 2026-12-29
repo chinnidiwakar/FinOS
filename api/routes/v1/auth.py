@@ -13,13 +13,12 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from api.core.config import settings
 from api.core.deps import DB
+from api.core.rate_limit import limiter as _limiter
 from api.core.redis import get_redis
 from api.core.session import (
     ABSOLUTE_SECONDS, COOKIE_NAME, create_session,
@@ -28,8 +27,6 @@ from api.core.session import (
 from api.models.persons import Person
 
 router = APIRouter()
-
-_limiter = Limiter(key_func=get_remote_address)
 
 try:
     from argon2 import PasswordHasher
@@ -266,6 +263,7 @@ async def logout(request: Request, response: Response):
 
 
 @router.post("/change-password")
+@_limiter.limit("5/minute")
 async def change_password(body: ChangePasswordRequest, request: Request, response: Response, db: DB):
     """Change password for the currently logged-in account and rotate the session."""
     person = await _load_session_person(request, db)

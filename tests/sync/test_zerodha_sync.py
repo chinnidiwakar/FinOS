@@ -71,6 +71,11 @@ async def test_sync_zerodha_separates_stocks_and_mutual_funds_and_skips_zero_qty
         patch("sync.zerodha_sync._kite_get", side_effect=fake_kite_get),
         patch("sync.zerodha_sync._find_equity_holding", return_value=None),
         patch("sync.zerodha_sync._find_mf_holding", return_value=None),
+        patch(
+            "sync.zerodha_sync.reconcile_provider_holdings",
+            new_callable=AsyncMock,
+            return_value={"deactivated": 0, "reactivated": 0},
+        ),
         patch("sync.zerodha_sync.upsert_holding_valuation", new_callable=AsyncMock) as mock_val,
     ):
         result = await sync_zerodha(session, pid, as_of=date(2026, 12, 3))

@@ -4,11 +4,11 @@ from contextlib import asynccontextmanager
 from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
 from api.core.config import settings
+from api.core.rate_limit import limiter
 from api.core.redis import close_redis
 from api.core.scheduler import get_scheduler, locked, shutdown_scheduler, start_scheduler
 from api.routes.v1 import router as v1_router
@@ -22,8 +22,8 @@ logging.basicConfig(
     datefmt="%Y-%m-%dT%H:%M:%S",
 )
 
-# Rate limiter (used by login endpoint)
-limiter = Limiter(key_func=get_remote_address, default_limits=[])
+# Rate limiter is defined once in api/core/rate_limit.py and shared by
+# main/auth/mfa so every worker uses the same Redis-backed storage + key func.
 
 
 @asynccontextmanager
