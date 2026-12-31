@@ -13,9 +13,12 @@ from api.core.deps import DB, PersonID
 from api.models.holdings import Holding
 from api.repos import connections as connections_repo
 from api.repos.holdings import (
-    add_manual_valuation, create_holding, delete_holding, get_holding, get_latest_valuations,
-    holding_to_read, list_holdings, update_holding,
+    add_manual_valuation, create_holding, default_is_asset, delete_holding, get_holding,
+    get_latest_valuations, holding_to_read, list_holdings, update_holding, validate_holding_type,
 )
+from api.services.fx import latest_rates_to_inr
+from api.services.manual_prices import price_holding, should_reprice_holding
+from api.services.net_worth import inr_value_for_holding
 from api.schemas.holdings import HoldingCreate, HoldingRead, HoldingUpdate, HoldingValuationCreate
 from api.services.email_ingest import build_client_for_connection, reconcile_unresolved
 from api.services.gold_price import apply_auto_valuation, get_live_metal_rates
@@ -27,7 +30,16 @@ router = APIRouter()
 
 async def _with_balances(session, holdings: list[Holding]) -> list[HoldingRead]:
     snapshots = await get_latest_valuations(session, [h.id for h in holdings])
-    return [holding_to_read(h, snapshots.get(h.id)) for h in holdings]
+    rates = await latest_rates_to_inr(session)
+    reads: list[HoldingRead] = []
+    for h in holdings:
+        snap = snapshots.get(h.id)
+        inr = None
+        missing = False
+        if snap is not None:
+            inr, missing = inr_value_for_holding(h, snap.value, rates)
+        reads.append(holding_to_read(h, snap, current_balance_inr=inr, fx_missing=missing))
+    return reads
 
 
 @router.get("", response_model=list[HoldingRead])
@@ -260,6 +272,7 @@ async def _try_reconcile(db: AsyncSession, person_id: UUID, metadata: dict) -> i
 
 @router.post("", response_model=HoldingRead, status_code=201)
 async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
+    holding_type = validate_holding_type(body.holding_type)
     metadata = dict(body.metadata or {})
     if body.holding_type == "gold" and metadata.get("quantity_grams") and not metadata.get("purchases"):
         try:
@@ -285,11 +298,11 @@ async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
     h = await create_holding(
         db,
         person_id=person_id,
-        holding_type=body.holding_type,
+        holding_type=holding_type,
         nickname=body.nickname,
         institution=body.institution,
         currency=body.currency,
-        is_asset=body.is_asset,
+        is_asset=default_is_asset(holding_type) if holding_type != "other" else body.is_asset,
         metadata=metadata,
     )
     if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
@@ -304,9 +317,16 @@ async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
             await db.commit()
         except Exception:
             logger.debug("post_holding: nps auto-valuation skipped", exc_info=True)
+    elif should_reprice_holding(h):
+        try:
+            await price_holding(db, h)
+        except Exception:
+            logger.debug("post_holding: manual live price skipped", exc_info=True)
     reconciled = await _try_reconcile(db, person_id, body.metadata)
-    snap = (await get_latest_valuations(db, [h.id])).get(h.id)
-    return holding_to_read(h, snap, reconciled=reconciled)
+    read = (await _with_balances(db, [h]))[0]
+    if reconciled:
+        read.reconciled = reconciled
+    return read
 
 
 @router.patch("/{holding_id}", response_model=HoldingRead)

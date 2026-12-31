@@ -8,13 +8,18 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import HTTPException
+
 from api.models.holdings import Holding, HoldingValuation
 from api.schemas.holdings import HoldingRead
 
 
 # Types that represent a financial account (statements, balances, transactions)
+# Unique assets/debts (property, vehicle, crypto, other_*) live here so they
+# show up on /accounts for manual valuation, matching Sure's tracking types.
 ACCOUNT_TYPES = frozenset([
     "savings_account", "current_account", "credit_card", "wallet", "fd", "other",
+    "property", "vehicle", "crypto", "other_asset", "other_liability",
 ])
 
 # Types that represent investment positions (no bank statements). PPF/NPS/Gold
@@ -29,11 +34,33 @@ ACCOUNT_TYPES = frozenset([
 # Accounts vs Investments vs Net Worth definition.
 INVESTMENT_TYPES = frozenset([
     "stock", "mutual_fund", "etf", "us_stock", "nps", "epf", "gold", "ppf", "fd",
+    "crypto",
 ])
 
 # Types with no statement/SMS/email ingest source — balance is either synced
 # from an MCP source or entered manually via a valuation.
-MANUALLY_VALUED_TYPES = frozenset(["ppf", "nps", "gold", "fd", "epf", "other"])
+MANUALLY_VALUED_TYPES = frozenset([
+    "ppf", "nps", "gold", "fd", "epf", "other",
+    "property", "vehicle", "crypto", "other_asset", "other_liability",
+])
+
+LIABILITY_HOLDING_TYPES = frozenset(["credit_card", "other_liability"])
+
+ALLOWED_HOLDING_TYPES = ACCOUNT_TYPES | INVESTMENT_TYPES | frozenset(["epf"])
+
+
+def validate_holding_type(holding_type: str) -> str:
+    cleaned = (holding_type or "").strip()
+    if cleaned not in ALLOWED_HOLDING_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown holding_type '{holding_type}'",
+        )
+    return cleaned
+
+
+def default_is_asset(holding_type: str) -> bool:
+    return holding_type not in LIABILITY_HOLDING_TYPES
 
 
 async def list_holdings(
@@ -285,13 +312,19 @@ async def get_valuations_as_of(
 
 
 def holding_to_read(
-    h: "Holding", snap: "ValuationSnapshot | None" = None, reconciled: int | None = None
+    h: "Holding",
+    snap: "ValuationSnapshot | None" = None,
+    reconciled: int | None = None,
+    current_balance_inr: "Decimal | None" = None,
+    fx_missing: bool = False,
 ) -> "HoldingRead":
     """
     Convert a Holding ORM object to HoldingRead, mapping metadata_ → metadata.
     Shared by both the holdings route and the dashboard route.
     """
     from api.schemas.holdings import HoldingRead
+    native = snap.value if snap else None
+    inr = current_balance_inr if current_balance_inr is not None else native
     return HoldingRead(
         id=h.id,
         holding_type=h.holding_type,
@@ -301,7 +334,9 @@ def holding_to_read(
         is_asset=h.is_asset,
         is_active=h.is_active,
         metadata=h.metadata_ or {},
-        current_balance=snap.value if snap else None,
+        current_balance=native,
+        current_balance_inr=inr,
+        fx_missing=fx_missing,
         balance_as_of=snap.as_of_date if snap else None,
         reconciled=reconciled,
     )

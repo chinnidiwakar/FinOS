@@ -14,6 +14,8 @@ class HoldingRead(BaseModel):
     is_active: bool
     metadata: dict = {}
     current_balance: Decimal | None = None
+    current_balance_inr: Decimal | None = None
+    fx_missing: bool = False
     balance_as_of: date | None = None
     reconciled: int | None = None  # set on create when a matching ingest backlog was just recovered
 

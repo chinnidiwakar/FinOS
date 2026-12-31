@@ -5,11 +5,14 @@ from api.models.holdings import Holding
 from api.models.transactions import Transaction, TxnType
 from decimal import Decimal
 
+from api.models.sure_advanced import Loan
 from api.repos.holdings import ACCOUNT_TYPES, get_latest_valuations, holding_to_read
 from api.schemas.dashboard import DashboardSummary, MonthlySpend
 from api.schemas.spend import total_spend_from_raw_nets
 from api.schemas.transactions import TransactionRead
 from api.services.counterparty import total_balances
+from api.services.fx import latest_rates_to_inr
+from api.services.net_worth import inr_value_for_holding, unlinked_loan_liability
 from fastapi import APIRouter
 
 router = APIRouter()
@@ -130,8 +133,18 @@ async def get_summary(db: DB, person_id: PersonID):
     )
     accounts = list(holdings_q.scalars())
     snapshots = await get_latest_valuations(db, [h.id for h in accounts])
+    rates = await latest_rates_to_inr(db)
 
-    account_reads = [holding_to_read(h, snapshots.get(h.id)) for h in accounts]
+    account_reads = []
+    fx_missing = False
+    for h in accounts:
+        snap = snapshots.get(h.id)
+        inr = None
+        missing = False
+        if snap is not None:
+            inr, missing = inr_value_for_holding(h, snap.value, rates)
+            fx_missing = fx_missing or missing
+        account_reads.append(holding_to_read(h, snap, current_balance_inr=inr, fx_missing=missing))
 
     # True net worth — every active holding (bank accounts AND all investment
     # types), not just `accounts` above. Mirrors the asset/liability logic in
@@ -158,12 +171,18 @@ async def get_summary(db: DB, person_id: PersonID):
             net_worth_as_of = snap.as_of_date
         if net_worth_synced_at is None or snap.synced_at < net_worth_synced_at:
             net_worth_synced_at = snap.synced_at
+        inr, missing = inr_value_for_holding(h, snap.value, rates)
+        fx_missing = fx_missing or missing
         if h.is_asset:
-            total_assets += snap.value
+            total_assets += inr
             if h.holding_type not in ACCOUNT_TYPES:
-                total_investments += snap.value
+                total_investments += inr
         else:
-            total_liabilities += snap.value
+            total_liabilities += inr
+
+    loans = list((await db.execute(select(Loan).where(Loan.person_id == person_id))).scalars())
+    loan_liabilities = unlinked_loan_liability(loans)
+    total_liabilities += loan_liabilities
 
     # "Not my money": money I'm holding for others / owed by others adjusts the
     # gross valuation-based net worth so it doesn't wobble when someone else's
@@ -187,4 +206,6 @@ async def get_summary(db: DB, person_id: PersonID):
         total_investments=total_investments,
         net_worth_as_of=str(net_worth_as_of) if net_worth_as_of else None,
         net_worth_synced_at=net_worth_synced_at.isoformat() if net_worth_synced_at else None,
+        fx_missing=fx_missing,
+        unlinked_loan_liabilities=loan_liabilities,
     )

@@ -2,15 +2,21 @@
 Investments portfolio — stocks, ETFs, and mutual funds from the DB.
 """
 
+from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter
 from pydantic import BaseModel
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from api.core.deps import DB, PersonID
-from api.models.holdings import Holding
+from api.models.holdings import Holding, HoldingValuation
+from api.models.sure_advanced import Loan
+from api.models.transactions import Transaction
 from api.repos.holdings import INVESTMENT_TYPES, get_latest_valuations
+from api.services.fx import latest_rates_to_inr
+from api.services.net_worth import inr_value_for_holding, unlinked_loan_liability
 
 router = APIRouter()
 
@@ -76,6 +82,7 @@ _TYPE_LABELS = {
     "gold":        "Gold",
     "ppf":         "PPF",
     "fd":          "Fixed Deposits",
+    "crypto":      "Crypto",
 }
 
 _TYPE_GROUP: dict[str, str] = {}
@@ -246,64 +253,93 @@ async def get_net_worth_history(db: DB, person_id: PersonID):
     that date (carried forward — a holding that wasn't re-valued on a given
     date still counts at its last known value, instead of dropping to 0).
     Future-dated valuations (e.g. a CC statement's payment-due date) are
-    excluded from the date axis.
+    excluded from the date axis. Non-INR holdings convert with the latest
+    stored FX rate; unlinked active loans count as liabilities from start_date.
     """
-    result = await db.execute(
-        text("""
-            WITH dates AS (
-                SELECT DISTINCT hv.as_of_date
-                FROM holding_valuations hv
-                JOIN holdings h ON h.id = hv.holding_id
-                WHERE h.person_id = :pid
-                  AND h.is_active = true
-                  AND hv.as_of_date <= CURRENT_DATE
-            ),
-            active_holdings AS (
-                SELECT id, is_asset FROM holdings
-                WHERE person_id = :pid AND is_active = true
-            ),
-            filled AS (
-                SELECT d.as_of_date, ah.is_asset, lv.value
-                FROM dates d
-                CROSS JOIN active_holdings ah
-                LEFT JOIN LATERAL (
-                    SELECT hv.value
-                    FROM holding_valuations hv
-                    WHERE hv.holding_id = ah.id
-                      AND hv.as_of_date <= d.as_of_date
-                    ORDER BY hv.as_of_date DESC
-                    LIMIT 1
-                ) lv ON true
-            )
-            SELECT
-                as_of_date::text                                                          AS date,
-                SUM(CASE WHEN is_asset THEN COALESCE(value, 0) ELSE 0 END)                AS assets,
-                SUM(CASE WHEN NOT is_asset THEN COALESCE(value, 0) ELSE 0 END)            AS liabilities,
-                SUM(CASE WHEN is_asset THEN COALESCE(value, 0) ELSE -COALESCE(value, 0) END) AS net_worth,
-                -- "not my money" as of this date: Σ amount over counterparty rows.
-                -- own = gross − Σ, since held-for-others (+) and owed-to-me (−) both
-                -- reduce/increase by exactly the signed transaction amount.
-                COALESCE((
-                    SELECT SUM(t.amount) FROM transactions t
-                    WHERE t.person_id = :pid
-                      AND t.nature IS NOT NULL
-                      AND t.txn_date <= as_of_date
-                ), 0) AS counterparty_net
-            FROM filled
-            GROUP BY as_of_date
-            ORDER BY as_of_date
-        """),
-        {"pid": str(person_id)},
-    )
-    return [
-        NetWorthPoint(
-            date=r.date,
-            net_worth=float(r.net_worth or 0),
-            net_worth_own=float((r.net_worth or 0) - (r.counterparty_net or 0)),
-            total_assets=float(r.assets or 0),
-            total_liabilities=float(r.liabilities or 0),
+    today = date.today()
+    holdings = list((await db.execute(
+        select(Holding).where(Holding.person_id == person_id, Holding.is_active)
+    )).scalars())
+    if not holdings:
+        loans_only = list((await db.execute(
+            select(Loan).where(Loan.person_id == person_id, Loan.is_active)
+        )).scalars())
+        liability = unlinked_loan_liability(loans_only)
+        if liability == 0:
+            return []
+        return [NetWorthPoint(
+            date=str(today), net_worth=float(-liability), net_worth_own=float(-liability),
+            total_assets=0, total_liabilities=float(liability),
+        )]
+
+    holding_ids = [h.id for h in holdings]
+    valuations = list((await db.execute(
+        select(HoldingValuation)
+        .where(
+            HoldingValuation.holding_id.in_(holding_ids),
+            HoldingValuation.as_of_date <= today,
         )
-        for r in result
-    ]
+        .order_by(HoldingValuation.holding_id, HoldingValuation.as_of_date)
+    )).scalars())
+    by_holding: dict = {h.id: [] for h in holdings}
+    dates: set[date] = set()
+    for row in valuations:
+        by_holding[row.holding_id].append(row)
+        dates.add(row.as_of_date)
+
+    loans = list((await db.execute(select(Loan).where(Loan.person_id == person_id))).scalars())
+    for loan in loans:
+        if loan.is_active and loan.holding_id is None and loan.start_date <= today:
+            dates.add(loan.start_date)
+
+    if not dates:
+        return []
+
+    counterparties = list((await db.execute(
+        select(Transaction.txn_date, Transaction.amount).where(
+            Transaction.person_id == person_id,
+            Transaction.nature.isnot(None),
+        )
+    )).all())
+    rates = await latest_rates_to_inr(db)
+    holding_by_id = {h.id: h for h in holdings}
+
+    points: list[NetWorthPoint] = []
+    for day in sorted(dates):
+        assets = Decimal(0)
+        liabilities = Decimal(0)
+        for hid, rows in by_holding.items():
+            latest = None
+            for row in rows:
+                if row.as_of_date <= day:
+                    latest = row
+                else:
+                    break
+            if latest is None:
+                continue
+            holding = holding_by_id[hid]
+            inr, _ = inr_value_for_holding(holding, latest.value, rates)
+            if holding.is_asset:
+                assets += inr
+            else:
+                liabilities += inr
+        loan_slice = [
+            loan for loan in loans
+            if loan.start_date <= day
+        ]
+        liabilities += unlinked_loan_liability(loan_slice)
+        net = assets - liabilities
+        counterparty_net = sum(
+            (Decimal(str(amount)) for txn_date, amount in counterparties if txn_date <= day),
+            Decimal(0),
+        )
+        points.append(NetWorthPoint(
+            date=str(day),
+            net_worth=float(net),
+            net_worth_own=float(net - counterparty_net),
+            total_assets=float(assets),
+            total_liabilities=float(liabilities),
+        ))
+    return points
 
 

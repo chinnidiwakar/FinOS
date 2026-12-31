@@ -166,6 +166,27 @@ async def lifespan(app: FastAPI):
         id="nps_nav_sync",
         replace_existing=True,
     )
+    from api.services.fx import run_fx_refresh_job
+    scheduler.add_job(
+        locked("fx_refresh", run_fx_refresh_job, ttl=300),
+        trigger=CronTrigger(hour=2, minute=50, timezone="UTC"),
+        id="fx_refresh",
+        replace_existing=True,
+    )
+    from api.services.manual_prices import run_manual_price_job
+    scheduler.add_job(
+        locked("manual_prices", run_manual_price_job, ttl=600),
+        trigger=CronTrigger(hour=16, minute=45, timezone="UTC"),
+        id="manual_prices",
+        replace_existing=True,
+    )
+    from api.services.insights import run_insights_job
+    scheduler.add_job(
+        locked("insights", run_insights_job, ttl=600),
+        trigger=CronTrigger(hour=3, minute=20, timezone="UTC"),
+        id="insights",
+        replace_existing=True,
+    )
     start_scheduler()
     yield
     shutdown_scheduler()

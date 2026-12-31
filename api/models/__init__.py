@@ -7,6 +7,7 @@ from api.models.holdings import Holding, HoldingFlow, HoldingValuation
 from api.models.invites import AppSetting, DismissedDuplicatePair, InviteCode
 from api.models.planning import Budget, Goal, GoalPledge, Tag, TransactionAttachment, TransactionTag
 from api.models.sure_advanced import Loan, RetirementPlan, UserMfa, WebPushSubscription
+from api.models.tracking import ExchangeRate, Insight
 from api.models.insurance import (
     HealthPolicyDetails,
     InsurancePolicy,
@@ -36,8 +37,10 @@ __all__ = [
     "GoalPledge",
     "Holding",
     "HoldingFlow",
+    "ExchangeRate",
     "HoldingValuation",
     "HealthPolicyDetails",
+    "Insight",
     "InviteCode",
     "InsurancePolicy",
     "LifePolicyDetails",

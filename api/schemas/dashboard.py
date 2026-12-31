@@ -34,3 +34,6 @@ class DashboardSummary(BaseModel):
     # Real sync timestamp (vs. net_worth_as_of's trading-day date) — for the
     # relative-time "Updated Xh ago" freshness label. Additive.
     net_worth_synced_at: str | None = None
+    # True when at least one holding could not be converted to INR.
+    fx_missing: bool = False
+    unlinked_loan_liabilities: Decimal = Decimal(0)

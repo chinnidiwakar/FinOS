@@ -4,7 +4,7 @@ from api.routes.v1 import (
     statements, dashboard, spend, sync, investments, ingest, connections,
     statement_secrets, bills, recurring, reconciliation, connectors, mcp,
     counterparties, insurance, invites, export, budgets, goals, tags, splits, attachments,
-    mfa, loans, retirement, web_push,
+    mfa, loans, retirement, web_push, insights, appearance,
 )
 
 router = APIRouter(prefix="/v1")
@@ -39,3 +39,5 @@ router.include_router(mfa.router,               prefix="/auth/mfa",           ta
 router.include_router(loans.router,             prefix="/loans",              tags=["loans"])
 router.include_router(retirement.router,        prefix="/retirement",         tags=["retirement"])
 router.include_router(web_push.router,          prefix="/web-push",           tags=["web-push"])
+router.include_router(insights.router,          prefix="/insights",           tags=["insights"])
+router.include_router(appearance.router,        prefix="/appearance",         tags=["appearance"])
