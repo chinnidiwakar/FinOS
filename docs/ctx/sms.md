@@ -22,7 +22,7 @@ Android SMSReceiver → OTP filter → SMSWorker → `POST /v1/ingest/sms` (X-AP
 - Multiple Tier-1 candidates → insert separately (bias against false merge)
 
 ## Outcomes
-- `inserted` — new row, `is_pending=True`, `confidence="provisional"`
+- `inserted` — new row. A real-amount bank SMS is `is_pending=False`, `confidence="confirmed"`. Incomplete forex alerts stay pending.
 - `merged` — statement upgraded SMS row: amount/date/description overwritten, `confidence="confirmed"`, `observation_count` incremented
 - `duplicate` — same or lower authority, only `observation_count` incremented
 

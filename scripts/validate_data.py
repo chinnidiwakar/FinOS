@@ -8,7 +8,7 @@ and the transaction lifecycle design:
   2. user_category is never auto-overwritten (provisional rows with user_category)
   3. description_raw is never empty or whitespace-only
   4. Every transaction row has a non-null person_id
-  5. SMS rows: source='sms', is_pending=True, confidence='provisional'
+  5. SMS rows with a real amount are confirmed; only incomplete rows stay pending
   6. Statement rows: is_pending=False
   7. source_row_hash uniqueness (DB constraint, but we verify)
   8. observation_count >= 1 for all rows
@@ -173,26 +173,27 @@ async def check_person_id_mandatory(conn, r: Result) -> None:
 
 
 async def check_sms_lifecycle(conn, r: Result) -> None:
-    # SMS provisional rows must be is_pending=True
+    # A bank SMS with a settled amount is confirmed proof, same as email.
     count = await _count(conn, """
         SELECT COUNT(*) FROM transactions
-        WHERE source = 'sms' AND confidence = 'provisional' AND is_pending = false
+        WHERE source = 'sms' AND amount <> 0 AND is_pending = true
     """)
     r.check(
         count == 0,
-        "SMS provisional rows: all have is_pending=True",
-        f"{count} provisional SMS rows have is_pending=False — lifecycle broken",
+        "SMS rows with a real amount: none are is_pending=True",
+        f"{count} SMS rows with a real amount are still marked pending",
     )
 
-    # SMS rows with observation_count=1 must be provisional (not yet confirmed by statement)
+    # Incomplete forex alerts (amount 0) stay pending until the INR value lands.
     count = await _count(conn, """
         SELECT COUNT(*) FROM transactions
-        WHERE source = 'sms' AND observation_count = 1 AND confidence = 'confirmed'
+        WHERE amount = 0 AND is_pending = false
+          AND (fx_currency IS NOT NULL OR description_raw LIKE '[%')
     """)
     r.check_warn(
         count == 0,
-        "SMS single-observation rows: correctly marked 'provisional'",
-        f"{count} SMS rows with observation_count=1 are 'confirmed' — should be 'provisional'",
+        "Unsettled forex alerts: still marked pending",
+        f"{count} zero-amount forex alerts are not pending",
     )
 
     # Statement rows must not be pending

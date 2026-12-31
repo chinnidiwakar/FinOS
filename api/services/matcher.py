@@ -3,8 +3,9 @@ Cross-source transaction matcher.
 
 One real-world financial event may be reported by several sources (SMS first,
 then the bank/CC statement). This module ensures the canonical `transactions`
-table holds exactly ONE row per event, upgrading provisional SMS rows to
-confirmed when the statement arrives.
+table holds exactly ONE row per event. A bank SMS is treated as confirmed
+proof, same as a bank email. A row stays pending only while required fields
+are still missing, such as an unsettled forex alert with no INR amount.
 
 Tiers (first hit wins), per the dedup design doc:
   Tier 0 — same account + same txn_ref + same direction  (deterministic)
@@ -158,8 +159,6 @@ def _authority(source: str) -> int:
 def _confidence_for(source: str) -> str:
     if source == "manual":
         return "manual"
-    if source == "sms":
-        return "provisional"
     return "confirmed"
 
 
@@ -253,9 +252,8 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
                 )
 
     # ── Tier 1: composite match (no ref, or ref present on only one side) ─────
-    # Tier 1 exists ONLY to confirm a provisional SMS/email row when the
-    # authoritative source (statement) arrives with no matching ref (card swipes,
-    # ATM, etc.).
+    # Tier 1 exists ONLY to merge an SMS/email row when the statement arrives
+    # with no matching ref (card swipes, ATM, etc.).
     # Rules:
     #   a) Cross-source only — never merge two rows from the same source.
     #   b) One side must be SMS or email — prevents two real ₹500 coffees from
@@ -492,10 +490,12 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     )
     txn_id = uuid4()
     c_fx = _effective_fx(c.fx_currency, c.fx_amount, c.description_raw)
-    # Any forex alert whose INR is not yet known is pending/provisional - sms
-    # and email alike - so it is never shown as a confirmed 0-INR row.
-    is_pending = c.source == "sms" or (c_fx is not None and c.amount == Decimal("0.00"))
-    confidence = "provisional" if (c_fx is not None and c.amount == Decimal("0.00")) else _confidence_for(c.source)
+    # A forex alert whose INR is not yet known is incomplete, so it stays
+    # pending/provisional for SMS and email alike. A normal bank SMS with a
+    # real amount is confirmed proof, same as a bank email.
+    incomplete = c_fx is not None and c.amount == Decimal("0.00")
+    is_pending = incomplete
+    confidence = "provisional" if incomplete else _confidence_for(c.source)
     stmt = (
         pg_insert(Transaction)
         .values(

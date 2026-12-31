@@ -2,7 +2,7 @@
 Cross-source matcher tests — the critical path for ledger accuracy.
 
 Covers the scenarios from the dedup design doc §13:
-  - cross-source merge (SMS provisional → statement confirms)
+  - cross-source merge (SMS confirmed → statement still merges)
   - order independence (statement first, SMS after)
   - direction gate (debit + credit never merge)
   - true duplicate preservation (same amount, distinct refs)
@@ -63,13 +63,16 @@ def _cand(holding, person, **kw):
 
 async def test_sms_then_statement_merges_to_one(db_session, account):
     person, holding = account
-    # SMS arrives first → provisional
+    # SMS arrives first → confirmed proof, same as a bank email
     sid, s1 = await match_or_insert(db_session, _cand(
         holding, person, source="sms", txn_ref="533766532521",
         amount=Decimal("-2000.00"), description_raw="UPI/Swiggy",
     ))
     await db_session.commit()
     assert s1 == "inserted"
+    sms_txn = await db_session.get(Transaction, sid)
+    assert sms_txn.is_pending is False
+    assert sms_txn.confidence == "confirmed"
 
     # Statement arrives with SAME ref → should merge, not duplicate
     cid, s2 = await match_or_insert(db_session, _cand(
@@ -400,7 +403,7 @@ async def test_user_category_survives_merge(db_session, account):
     sid, _ = await match_or_insert(db_session, _cand(
         holding, person, source="sms", txn_ref="999999999999", amount=Decimal("-1200.00"),
     ))
-    # User manually categorizes the provisional SMS row
+    # User manually categorizes the SMS row
     txn = await db_session.get(Transaction, sid)
     txn.user_category = "Lending"
     await db_session.commit()

@@ -71,7 +71,7 @@ async def test_reset_produces_varied_realistic_data(db_session):
     categories = {t.category for t in txns if t.category}
     assert len(categories) >= 8, "expected variety across standard categories"
 
-    assert any(t.is_pending and t.source == "sms" for t in txns), "expected pending SMS-sourced rows"
+    assert any(t.source == "sms" and not t.is_pending for t in txns), "expected confirmed SMS-sourced rows"
     assert any(t.needs_review for t in txns), "expected at least one needs_review row"
 
     holdings_count = (await db_session.execute(

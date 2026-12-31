@@ -140,8 +140,7 @@ _LENDING_OUT_IDX, _LENDING_RETURN_IDX, _TRANSFER_IDX = 2, 4, 6
 _RENT_REVISION_IDX = 6  # rent bumps up from this month index onward
 _SALARY_BONUS_IDX = 9   # one month gets an extra bonus credit
 
-# recent-days pending/SMS-sourced rows — demonstrates the provisional-txn UI
-# state that a purely "statement" seed never shows.
+# recent-days SMS-sourced rows — bank SMS is confirmed proof, same as email.
 _PENDING_SMS: list[tuple[int, str, str, tuple[int, int]]] = [
     (0, "Blinkit", "Groceries", (240, 640)),
     (1, "Swiggy", "Food & Dining", (180, 520)),
@@ -542,11 +541,11 @@ async def _seed_pending_sms(
     for days_ago, merchant, category, (lo, hi) in _PENDING_SMS:
         amt = rng.randint(lo, hi)
         txn_date = today - timedelta(days=days_ago)
-        desc = f"UPI/P2M/{merchant.upper()} debited INR {amt}.00 from a/c. Not yet reflected in statement."
+        desc = f"UPI/P2M/{merchant.upper()} debited INR {amt}.00 from a/c."
         await _insert_txn(
             session, person_id, h["card1"], txn_date=txn_date, amount=D(-amt),
             description_raw=desc, merchant_clean=merchant, category=category, subcategory=None,
-            source="sms", confidence="provisional", is_pending=True,
+            source="sms", confidence="confirmed", is_pending=False,
             used_hashes=used_hashes, rng=rng,
         )
 

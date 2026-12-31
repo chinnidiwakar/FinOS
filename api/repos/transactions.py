@@ -114,10 +114,11 @@ async def upsert_sms_transaction(
       same txn_ref already exists for this account, return "duplicate".
 
     Tier 2 — fallback for card swipes (no ref): check (account_id, txn_date,
-      amount, direction) within a 1-day window. If match exists and is
-      is_pending=True + source="sms", return "duplicate".
+      amount, direction) within a 1-day window. If a matching SMS row already
+      exists, return "duplicate".
 
-    On insert, sets source="sms", is_pending=True.
+    On insert, sets source="sms". The row is pending only when the INR amount
+    is still unknown.
     Returns (transaction_id, status) where status ∈ {inserted, duplicate}.
     """
     # Tier 1: txn_ref dedup
@@ -143,7 +144,6 @@ async def upsert_sms_transaction(
                 Transaction.txn_date == parsed.txn_date,
                 Transaction.amount == signed_amount,
                 Transaction.source == "sms",
-                Transaction.is_pending.is_(True),
             )
         )
         if existing.first():
@@ -167,10 +167,10 @@ async def upsert_sms_transaction(
             description_raw=parsed.description_raw,
             merchant_clean=parsed.merchant,
             source_row_hash=source_row_hash,
-            is_pending=True,
+            is_pending=signed_amount == 0,
             source="sms",
             txn_ref=parsed.txn_ref,
-            confidence="provisional",
+            confidence="provisional" if signed_amount == 0 else "confirmed",
         )
         .on_conflict_do_nothing(index_elements=["source_row_hash"])
         .returning(Transaction.id)

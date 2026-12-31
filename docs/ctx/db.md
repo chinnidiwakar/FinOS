@@ -20,8 +20,8 @@
 | `source_row_hash` | sha256(account_id\|date\|amount\|description_raw) — statement dedup |
 | `source` | "statement" \| "sms" \| "email" |
 | `txn_ref` | Normalized UPI/NEFT/IMPS ref — cross-source dedup key |
-| `is_pending` | True for SMS until statement confirms |
-| `confidence` | "provisional" (SMS) \| "confirmed" (statement) \| "manual" |
+| `is_pending` | True only while required fields are still missing, such as an unsettled forex alert |
+| `confidence` | "provisional" (incomplete) \| "confirmed" (bank SMS, email, or statement) \| "manual" |
 | `observation_count` | How many sources have seen this event (SMS=1, SMS+statement=2) |
 | `user_category` | Sacred — set by user, never auto-overwrite |
 | `txn_time` | Time-of-day, when known — sms/email carry one, statements never do (date-only). Set once at insert via `matcher.Candidate.txn_time`, never overwritten by a later statement merge. Used as a sort tiebreak alongside `txn_date` |

@@ -126,7 +126,7 @@ class Transaction(Base):
     source: Mapped[str] = mapped_column(String, nullable=False, default="statement")
     # UPI / NEFT / IMPS reference number extracted from SMS/email — used for cross-source dedup
     txn_ref: Mapped[str | None] = mapped_column(String, nullable=True)
-    # lifecycle: 'provisional' (SMS-only) | 'confirmed' (statement-backed) | 'manual'
+    # lifecycle: 'provisional' (incomplete, e.g. unsettled forex) | 'confirmed' | 'manual'
     confidence: Mapped[str] = mapped_column(String, nullable=False, default="confirmed")
     # how many sources back this canonical transaction (SMS + statement = 2)
     observation_count: Mapped[int] = mapped_column(nullable=False, default=1)

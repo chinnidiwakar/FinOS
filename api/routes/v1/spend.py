@@ -264,7 +264,7 @@ async def get_spend_summary(
         for day, total in net_daily_spend_by_category(prev_daily_expense, prev_daily_refund)
     ]
 
-    # Provisional SMS rows (is_pending=True in current month)
+    # Incomplete rows still waiting on a settled INR amount
     prov_q = await db.execute(
         select(
             func.count().label("cnt"),
