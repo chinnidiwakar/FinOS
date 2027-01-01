@@ -104,7 +104,9 @@ class Transaction(Base):
     )
     description_raw: Mapped[str] = mapped_column(Text, nullable=False)  # verbatim — never modify
     merchant_clean: Mapped[str | None] = mapped_column(String)
-    merchant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("merchants.id"))
+    merchant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="SET NULL")
+    )
     # auto-categorization writes here; never overwrites user_category
     category: Mapped[str | None] = mapped_column(String)
     # manual override — sacred, never auto-overwrite

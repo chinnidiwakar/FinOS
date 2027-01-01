@@ -20,6 +20,7 @@ class TransactionRead(BaseModel):
     txn_type: TxnType
     description_raw: str
     merchant_clean: str | None
+    merchant_id: UUID | None = None
     txn_ref: str | None
     transfer_pair_id: UUID | None = None
     category: str | None

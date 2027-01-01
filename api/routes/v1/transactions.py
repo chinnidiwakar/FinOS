@@ -24,6 +24,7 @@ from api.schemas.transactions import (
     TransactionCreate, TransactionRead, TransactionUpdate, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
+from api.services.merchant_matching import match_new_transactions
 
 router = APIRouter()
 
@@ -403,11 +404,15 @@ async def bulk_update_transactions(body: BulkUpdateRequest, db: DB, person_id: P
         if body.notes is not None:
             txn.notes = body.notes
         if body.merchant is not None:
-            txn.merchant_clean = body.merchant
+            label = body.merchant.strip()
+            txn.merchant_clean = label or None
+            txn.merchant_id = None
         if body.tag_ids is not None:
             await db.execute(sa_delete(TransactionTag).where(TransactionTag.transaction_id == txn.id))
             for tag in valid_tags:
                 db.add(TransactionTag(transaction_id=txn.id, tag_id=tag.id))
+    if body.merchant and body.merchant.strip():
+        await match_new_transactions(db, person_id, rows, use_description=False)
     await db.commit()
     return {"updated": len(rows)}
 
@@ -711,6 +716,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         needs_review=False,
     )
     db.add(txn)
+    created = [txn]
 
     if counter_holding is not None:
         counter_txn = Transaction(
@@ -732,7 +738,9 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
             needs_review=False,
         )
         db.add(counter_txn)
+        created.append(counter_txn)
 
+    await match_new_transactions(db, person_id, created)
     await db.commit()
 
     await adjust_wallet_balance(db, holding, signed, body.txn_date)
@@ -844,6 +852,7 @@ async def update_manual_transaction(
         txn.description_raw = base_description
     if "merchant" in body.model_fields_set:
         txn.merchant_clean = body.merchant.strip() if body.merchant else None
+        txn.merchant_id = None
     if "category" in body.model_fields_set:
         txn.user_category = body.category
     if "notes" in body.model_fields_set:
@@ -857,6 +866,7 @@ async def update_manual_transaction(
             sib.amount = -txn.amount
             sib.notes = txn.notes
             sib.merchant_clean = txn.merchant_clean
+            sib.merchant_id = None
             sib.txn_type = TxnType.transfer
             sib.user_category = _TRANSFER_CATEGORY
 
@@ -918,6 +928,8 @@ async def update_manual_transaction(
             )
         txn.source_row_hash = new_hash
 
+    if "merchant" in body.model_fields_set and txn.merchant_clean:
+        await match_new_transactions(db, person_id, legs, use_description=False)
     await db.commit()
 
     adjustments: list[tuple[Holding, Decimal, date]] = []

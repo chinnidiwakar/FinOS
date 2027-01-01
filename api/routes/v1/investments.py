@@ -188,7 +188,7 @@ async def get_portfolio(db: DB, person_id: PersonID):
             trading_symbol=m.get("trading_symbol"),
             isin=m.get("isin"),
             investment_code=m.get("investment_code"),
-            quantity=float(m.get("quantity") or m.get("units") or 0),
+            quantity=float(m.get("quantity") or m.get("quantity_grams") or m.get("units") or 0),
             average_price=float(m.get("average_price") or m.get("unit_price") or 0),
             invested_value=iv,
             current_value=cv,

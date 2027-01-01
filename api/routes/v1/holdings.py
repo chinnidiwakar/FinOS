@@ -21,7 +21,7 @@ from api.services.manual_prices import price_holding, should_reprice_holding
 from api.services.net_worth import inr_value_for_holding
 from api.schemas.holdings import HoldingCreate, HoldingRead, HoldingUpdate, HoldingValuationCreate
 from api.services.email_ingest import build_client_for_connection, reconcile_unresolved
-from api.services.gold_price import apply_auto_valuation, get_live_metal_rates
+from api.services.gold_price import apply_auto_valuation, get_live_metal_rates, metal_quantity_grams
 from api.services.nps_nav import apply_nps_auto_valuation, fetch_nps_schemes
 
 logger = logging.getLogger(__name__)
@@ -274,9 +274,9 @@ async def _try_reconcile(db: AsyncSession, person_id: UUID, metadata: dict) -> i
 async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
     holding_type = validate_holding_type(body.holding_type)
     metadata = dict(body.metadata or {})
-    if body.holding_type == "gold" and metadata.get("quantity_grams") and not metadata.get("purchases"):
+    if body.holding_type == "gold" and metal_quantity_grams(metadata) > 0 and not metadata.get("purchases"):
         try:
-            g = Decimal(str(metadata["quantity_grams"]))
+            g = metal_quantity_grams(metadata)
             iv = Decimal(str(metadata.get("invested_value") or 0))
             if g > 0:
                 p_date_raw = metadata.pop("purchase_date", None)
@@ -305,12 +305,12 @@ async def post_holding(body: HoldingCreate, db: DB, person_id: PersonID):
         is_asset=default_is_asset(holding_type) if holding_type != "other" else body.is_asset,
         metadata=metadata,
     )
-    if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
+    if h.holding_type == "gold" and metal_quantity_grams(h.metadata_) > 0:
         try:
             await apply_auto_valuation(db, h)
             await db.commit()
         except Exception:
-            logger.debug("post_holding: gold auto-valuation skipped", exc_info=True)
+            logger.warning("post_holding: gold auto-valuation skipped", exc_info=True)
     elif h.holding_type == "nps" and h.metadata_.get("scheme_code") and (h.metadata_.get("units") or h.metadata_.get("quantity")):
         try:
             await apply_nps_auto_valuation(db, h)
@@ -341,12 +341,12 @@ async def patch_holding(holding_id: UUID, body: HoldingUpdate, db: DB, person_id
         is_active=body.is_active,
         metadata=body.metadata,
     )
-    if h.holding_type == "gold" and h.metadata_.get("quantity_grams"):
+    if h.holding_type == "gold" and metal_quantity_grams(h.metadata_) > 0:
         try:
             await apply_auto_valuation(db, h)
             await db.commit()
         except Exception:
-            logger.debug("patch_holding: gold auto-valuation skipped", exc_info=True)
+            logger.warning("patch_holding: gold auto-valuation skipped", exc_info=True)
     elif h.holding_type == "nps" and h.metadata_.get("scheme_code") and (h.metadata_.get("units") or h.metadata_.get("quantity")):
         try:
             await apply_nps_auto_valuation(db, h)
@@ -413,7 +413,7 @@ async def post_holding_valuation_auto(holding_id: UUID, db: DB, person_id: Perso
         raise HTTPException(status_code=404, detail="Holding not found")
 
     if h.holding_type == "gold":
-        if not h.metadata_.get("quantity_grams"):
+        if metal_quantity_grams(h.metadata_) <= 0:
             raise HTTPException(status_code=400, detail="Set a quantity (grams) on this holding first")
         try:
             await apply_auto_valuation(db, h)

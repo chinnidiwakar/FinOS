@@ -1,11 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from api.core.deps import DB, PersonID
 from api.repos.holdings import get_holding
-from api.services.csv_import import commit_import, parse_import, preview_csv
+from api.services.csv_import import commit_import, parse_import, preview_csv, suggest_mapping
 
 router = APIRouter()
 
@@ -23,18 +23,34 @@ class CommitImportRequest(BaseModel):
 
 
 @router.post("/preview")
-async def preview_import(person_id: PersonID, file: UploadFile = File(...)):
-    raw = (await file.read()).decode("utf-8-sig")
+async def preview_import(
+    person_id: PersonID,
+    file: UploadFile = File(...),
+    use_ai: bool = Query(default=False),
+):
+    raw_bytes = await file.read()
+    try:
+        raw = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=422, detail="CSV must be UTF-8 text") from exc
     if not raw.strip():
         raise HTTPException(status_code=422, detail="CSV file is empty")
-    return preview_csv(raw)
+    try:
+        preview = preview_csv(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    preview.pop("headerless", None)
+    if use_ai:
+        preview = await suggest_mapping({**preview, "headerless": preview_csv(raw).get("headerless")})
+        preview.pop("headerless", None)
+    return preview
 
 
 @router.post("/parse")
 async def parse_import_rows(body: ParseImportRequest, person_id: PersonID):
     try:
         return parse_import(body.csv_text, body.mapping, body.date_format, body.amount_mode)
-    except ValueError as exc:
+    except (ValueError, UnicodeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 

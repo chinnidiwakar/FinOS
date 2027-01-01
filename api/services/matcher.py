@@ -523,6 +523,10 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     res = await session.execute(stmt)
     row = res.first()
     if row:
+        inserted = await session.get(Transaction, row[0]) if hasattr(session, "get") else None
+        if isinstance(inserted, Transaction) and inserted.person_id == c.person_id:
+            from api.services.merchant_matching import match_new_transactions
+            await match_new_transactions(session, c.person_id, [inserted])
         return row[0], "inserted"
 
     # ON CONFLICT fired — exact re-ingestion of an identical row. Idempotent no-op.

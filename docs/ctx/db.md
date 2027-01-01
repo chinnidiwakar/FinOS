@@ -40,6 +40,10 @@
 ## Transfer pairing / merchant scope (migration 0041)
 - `transactions.transfer_pair_id` — links two existing rows without overwriting `txn_ref`.
 - `merchants.person_id` — NULL remains the shared catalog; user-created merchants are private.
+
+## Merchant links (migration 0042)
+- `transactions.merchant_id` now uses `ON DELETE SET NULL`, so deleting a catalog merchant keeps the stored merchant text.
+- New rows match an exact private name or alias. Historical rows change only after `GET /v1/merchants/{id}/matches` and `POST /v1/merchants/{id}/apply`.
 | `nature` | "Not my money" classification (`lending`/`reimbursement`/`custody`/`borrowing`/`pass_through`). NULL = ordinary income/expense. Non-null rows are excluded from spend/income AND adjusted out of net worth. Set via `PATCH /transactions/{id}/nature` |
 | `counterparty_id` | FK → `counterparties.id` (NULL = unnamed). Names live once in `counterparties`; balances are derived by SUM over that person's transactions — see `api/services/counterparty.py` |
 

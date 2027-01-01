@@ -20,6 +20,7 @@ from api.services.gold_price import (
     apply_auto_valuation,
     fetch_india_24k_price_per_gram,
     gold_price_per_gram_inr,
+    metal_quantity_grams,
     run_gold_price_job,
 )
 
@@ -84,6 +85,21 @@ async def test_apply_auto_valuation_writes_purity_adjusted_value(db_session, per
     assert row.source == "gold_price_api"
 
 
+async def test_apply_auto_valuation_uses_quantity_when_grams_missing(db_session, person_with_gold):
+    person, _ = person_with_gold
+    holding = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="gold",
+        nickname="Legacy gold", currency="INR", is_asset=True,
+        metadata_={"quantity": 2, "purity": "24K"},
+    )
+    db_session.add(holding)
+    await db_session.commit()
+
+    value = await apply_auto_valuation(db_session, holding, _PRICE_24K)
+    assert value == Decimal("18952.00")
+    assert holding.metadata_["quantity_grams"] == 2.0
+
+
 async def test_apply_auto_valuation_raises_without_quantity_grams(db_session, person_with_gold):
     person, _ = person_with_gold
     bare = Holding(
@@ -133,12 +149,36 @@ async def test_fetch_india_24k_price_falls_back_to_first_entry(monkeypatch):
     assert price == Decimal("14908")
 
 
+async def test_fetch_india_24k_price_uses_yahoo_when_groww_fails(monkeypatch):
+    async def fake_get(self, url):
+        if "groww.in" in str(url):
+            raise RuntimeError("groww down")
+        if "GC=F" in str(url):
+            return _FakeResponse({"chart": {"result": [{"meta": {"regularMarketPrice": 2650}}]}})
+        if "INR=X" in str(url):
+            return _FakeResponse({"chart": {"result": [{"meta": {"regularMarketPrice": 84}}]}})
+        raise AssertionError(url)
+
+    monkeypatch.setattr("httpx.AsyncClient.get", fake_get)
+    price = await fetch_india_24k_price_per_gram()
+    expected = ((Decimal("2650") * Decimal("84") / Decimal("31.1034768")) * Decimal("1.09")).quantize(Decimal("0.01"))
+    assert price == expected
+
+
 # ── _should_price pure predicate + per-holding job isolation ──────────────────
+
+def test_metal_quantity_grams_falls_back_to_quantity():
+    assert metal_quantity_grams({"quantity_grams": 10}) == Decimal("10")
+    assert metal_quantity_grams({"quantity": "7.5"}) == Decimal("7.5")
+    assert metal_quantity_grams({"quantity_grams": 0, "quantity": 4}) == Decimal("4")
+    assert metal_quantity_grams({}) == Decimal("0")
+
 
 def test_should_price_matrix():
     assert _should_price({"quantity_grams": 10}, True) is True
     assert _should_price({"quantity_grams": 10}, False) is True  # gold works without silver
     assert _should_price({"quantity_grams": 10, "metal": "gold"}, False) is True
+    assert _should_price({"quantity": 8, "metal": "gold"}, True) is True
     assert _should_price({"quantity_grams": 10, "metal": "silver"}, True) is True
     assert _should_price({"quantity_grams": 10, "metal": "silver"}, False) is False
     assert _should_price({"quantity_grams": 0}, True) is False

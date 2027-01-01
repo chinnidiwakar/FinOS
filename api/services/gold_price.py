@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 _GROWW_GOLD_RATES_URL = "https://resources.groww.in/web-assets/json/growth/gold-rates.json"
 _GROWW_SILVER_RATES_URL = "https://resources.groww.in/web-assets/json/growth/silver-rates.json"
+_YAHOO_GOLD_URL = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1d&range=1d"
 _YAHOO_SILVER_URL = "https://query1.finance.yahoo.com/v8/finance/chart/SI=F?interval=1d&range=1d"
 _YAHOO_USDINR_URL = "https://query1.finance.yahoo.com/v8/finance/chart/INR=X?interval=1d&range=1d"
 _TROY_OZ_TO_GRAMS = Decimal("31.1034768")
@@ -29,6 +30,7 @@ _TROY_OZ_TO_GRAMS = Decimal("31.1034768")
 _INDIA_BULLION_FACTOR = Decimal("1.09")
 _DEFAULT_CITY = "Mumbai"
 _CACHE_TTL_SECONDS = 86400
+_HTTP_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 PURITY_FACTORS = {
     "24K": Decimal("1.0"),
@@ -59,11 +61,37 @@ async def _get_cached_rate(key: str) -> Decimal | None:
     return None
 
 
+async def _yahoo_spot_inr_per_gram(spot_url: str) -> Decimal:
+    async with httpx.AsyncClient(timeout=10, headers=_HTTP_HEADERS) as client:
+        spot_resp, fx_resp = await client.get(spot_url), await client.get(_YAHOO_USDINR_URL)
+    spot_resp.raise_for_status()
+    fx_resp.raise_for_status()
+    spot_usd = Decimal(str(spot_resp.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
+    usd_inr = Decimal(str(fx_resp.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
+    return ((spot_usd * usd_inr / _TROY_OZ_TO_GRAMS) * _INDIA_BULLION_FACTOR).quantize(Decimal("0.01"))
+
+
+def metal_quantity_grams(meta: dict | None) -> Decimal:
+    """Weight in grams from quantity_grams, falling back to quantity."""
+    meta = meta or {}
+    for key in ("quantity_grams", "quantity"):
+        raw = meta.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            qty = Decimal(str(raw))
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        if qty > 0:
+            return qty
+    return Decimal("0")
+
+
 async def fetch_india_24k_price_per_gram(city: str = _DEFAULT_CITY) -> Decimal:
-    """Today's 24K gold rate (INR/gram) for `city`, with Redis cache fallback."""
+    """Today's 24K gold rate (INR/gram) for `city`, with Yahoo and Redis fallbacks."""
     cache_key = f"finos:metal_rate:gold_24k:{city.strip().lower()}"
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=10, headers=_HTTP_HEADERS) as client:
             resp = await client.get(_GROWW_GOLD_RATES_URL)
         resp.raise_for_status()
         rates = resp.json()["rates"]
@@ -78,6 +106,13 @@ async def fetch_india_24k_price_per_gram(city: str = _DEFAULT_CITY) -> Decimal:
         await _cache_rate(cache_key, price)
         return price
     except Exception:
+        logger.debug("gold price: Groww feed failed, trying Yahoo spot fallback", exc_info=True)
+
+    try:
+        price = await _yahoo_spot_inr_per_gram(_YAHOO_GOLD_URL)
+        await _cache_rate(cache_key, price)
+        return price
+    except Exception:
         cached = await _get_cached_rate(cache_key)
         if cached is not None:
             logger.warning("gold price: upstream failed, using cached 24K rate %s", cached)
@@ -89,7 +124,7 @@ async def fetch_india_silver_price_per_gram(city: str = _DEFAULT_CITY) -> Decima
     """Today's 999 Silver rate (INR/gram) from Groww, with Yahoo + Redis cache fallback."""
     cache_key = f"finos:metal_rate:silver_999:{city.strip().lower()}"
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=10, headers=_HTTP_HEADERS) as client:
             resp = await client.get(_GROWW_SILVER_RATES_URL)
         resp.raise_for_status()
         rates = resp.json()["rates"]
@@ -107,14 +142,7 @@ async def fetch_india_silver_price_per_gram(city: str = _DEFAULT_CITY) -> Decima
         logger.debug("silver price: Groww feed failed, trying Yahoo spot fallback", exc_info=True)
 
     try:
-        headers = {"User-Agent": "Mozilla/5.0"}
-        async with httpx.AsyncClient(timeout=10, headers=headers) as client:
-            r_si, r_fx = await client.get(_YAHOO_SILVER_URL), await client.get(_YAHOO_USDINR_URL)
-        r_si.raise_for_status()
-        r_fx.raise_for_status()
-        xag_usd = Decimal(str(r_si.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
-        usd_inr = Decimal(str(r_fx.json()["chart"]["result"][0]["meta"]["regularMarketPrice"]))
-        price = ((xag_usd * usd_inr / _TROY_OZ_TO_GRAMS) * _INDIA_BULLION_FACTOR).quantize(Decimal("0.01"))
+        price = await _yahoo_spot_inr_per_gram(_YAHOO_SILVER_URL)
         await _cache_rate(cache_key, price)
         return price
     except Exception:
@@ -162,9 +190,10 @@ async def apply_auto_valuation(
 ) -> Decimal:
     """Price one gold/silver holding from live rate and write a valuation."""
     meta = dict(holding.metadata_ or {})
-    quantity_grams = Decimal(str(meta.get("quantity_grams") or 0))
+    quantity_grams = metal_quantity_grams(meta)
     if quantity_grams <= 0:
         raise ValueError("Holding has no quantity_grams set — nothing to price")
+    meta["quantity_grams"] = float(quantity_grams)
     metal = str(meta.get("metal") or "gold").lower()
     if metal == "silver":
         base_rate = silver_999 if silver_999 is not None else await fetch_india_silver_price_per_gram()
@@ -186,14 +215,7 @@ async def apply_auto_valuation(
 def _should_price(meta: dict | None, silver_available: bool) -> bool:
     """Pure predicate: does this holding have a priceable weight/rate?"""
     meta = meta or {}
-    raw_qty = meta.get("quantity_grams")
-    if raw_qty is None:
-        return False
-    try:
-        qty = Decimal(str(raw_qty))
-    except (InvalidOperation, ValueError, TypeError):
-        return False
-    if qty <= 0:
+    if metal_quantity_grams(meta) <= 0:
         return False
     metal = str(meta.get("metal") or "gold").lower()
     if metal == "silver" and not silver_available:
