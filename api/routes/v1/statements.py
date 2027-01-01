@@ -15,6 +15,7 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from api.core.deps import DB, PersonID
 from api.repos.holdings import get_holding
 from api.schemas.transactions import UploadResult
+from api.services import statement_vault as vault
 from api.services.statement_ingest import ingest_statement_file
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ async def upload_statement(
     db: DB,
     person_id: PersonID,
     password: str | None = Form(default=None),
+    use_ai: bool = Form(default=False),
 ):
     holding = await get_holding(db, holding_id, person_id)
     if holding is None:
@@ -112,6 +114,16 @@ async def upload_statement(
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
+
+    doc, _created = await vault.store_statement_document(
+        db,
+        person_id,
+        file.filename,
+        content,
+        source="upload",
+        holding_id=holding.id,
+        content_type=file.content_type,
+    )
 
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(content)
@@ -139,31 +151,74 @@ async def upload_statement(
         if parser is None:
             other = find_parser(tmp_path, password=password or None)
             if other is not None and other.account_type and other.account_type != holding.holding_type:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"'{file.filename}' is a {other.account_type.replace('_', ' ')} statement, "
-                        f"but you selected '{holding.nickname}' ({holding.holding_type.replace('_', ' ')})."
-                    ),
+                message = (
+                    f"'{file.filename}' is a {other.account_type.replace('_', ' ')} statement, "
+                    f"but you selected '{holding.nickname}' ({holding.holding_type.replace('_', ' ')})."
                 )
+                await vault.update_document_outcome(db, doc, status="failed", error=message[:500])
+                raise HTTPException(status_code=422, detail=message)
+
+            if use_ai and suffix == ".pdf":
+                from api.services.categorization import LLMSkipped
+                from api.services.statement_ai import ingest_statement_with_ai
+
+                try:
+                    inserted, skipped, _summary = await ingest_statement_with_ai(
+                        db,
+                        holding.id,
+                        person_id,
+                        file.filename or "statement.pdf",
+                        tmp_path,
+                        candidates,
+                        source_ref=f"ai_pdf:{doc.id}",
+                    )
+                except LLMSkipped as exc:
+                    await vault.update_document_outcome(
+                        db, doc, status="unsupported", error=str(exc)[:500]
+                    )
+                    raise HTTPException(status_code=422, detail=str(exc))
+                except ValueError as exc:
+                    await vault.update_document_outcome(
+                        db, doc, status="unsupported", error=str(exc)[:500]
+                    )
+                    raise HTTPException(status_code=422, detail=str(exc))
+                await vault.update_document_outcome(
+                    db,
+                    doc,
+                    status="needs_review",
+                    parser_name="ai_extraction",
+                    parser_label="AI extraction (review required)",
+                    inserted=inserted,
+                    skipped=skipped,
+                    error=None,
+                    holding_id=holding.id,
+                )
+                return UploadResult(
+                    filename=file.filename or "",
+                    parser="ai_extraction",
+                    parser_label="AI extraction (review required)",
+                    inserted=inserted,
+                    skipped=skipped,
+                    document_id=str(doc.id),
+                    vault_status="needs_review",
+                )
+
             encrypted = suffix == ".pdf" and _is_encrypted(tmp_path)
             if encrypted:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"'{file.filename}' is password-protected and couldn't be unlocked. "
-                        "Set your date of birth in Settings (and make sure the account's "
-                        "last-4 is correct), or type the password on the upload form."
-                    ),
+                message = (
+                    f"'{file.filename}' is password-protected and couldn't be unlocked. "
+                    "Set your date of birth in Settings (and make sure the account's "
+                    "last-4 is correct), or type the password on the upload form."
                 )
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"No parser matched '{file.filename}'. Supported: Axis PDF/CSV, "
-                    "HDFC Savings TXT (Delimited or Text), Axis CC XLSX, HDFC CC CSV, "
-                    "SBI Card PDF (PULSE / Cashback), SBI/UCO/Kotak/IDBI savings PDF."
-                ),
+                await vault.update_document_outcome(db, doc, status="failed", error=message[:500])
+                raise HTTPException(status_code=422, detail=message)
+            message = (
+                f"No parser matched '{file.filename}'. Supported: Axis PDF/CSV, "
+                "HDFC Savings TXT (Delimited or Text), Axis CC XLSX, HDFC CC CSV, "
+                "SBI Card PDF (PULSE / Cashback), SBI/UCO/Kotak/IDBI savings PDF."
             )
+            await vault.update_document_outcome(db, doc, status="unsupported", error=message[:500])
+            raise HTTPException(status_code=422, detail=message)
         parser_name = type(parser).__name__
         parser_label = type(parser).display_label
 
@@ -172,7 +227,30 @@ async def upload_statement(
                 db, holding_id, person_id, tmp_path, password=working_password
             )
         except ValueError as e:
+            await vault.update_document_outcome(db, doc, status="failed", error=str(e)[:500])
             raise HTTPException(status_code=422, detail=str(e))
+
+        period: str | None = None
+        try:
+            summary = parser.statement_summary(tmp_path)
+            if summary is not None:
+                period = summary.statement_period or (
+                    summary.due_date.isoformat() if summary.due_date else None
+                )
+        except Exception:
+            period = None
+        await vault.update_document_outcome(
+            db,
+            doc,
+            status="parsed",
+            parser_name=parser_name,
+            parser_label=parser_label,
+            inserted=inserted,
+            skipped=skipped,
+            statement_period=period,
+            error=None,
+            holding_id=holding.id,
+        )
     finally:
         try:
             tmp_path.unlink()
@@ -185,4 +263,6 @@ async def upload_statement(
         parser_label=parser_label,
         inserted=inserted,
         skipped=skipped,
+        document_id=str(doc.id),
+        vault_status="parsed",
     )

@@ -592,6 +592,30 @@ async def _process_statement_attachment(
         logger.info("email_ingest: CAMS CAS email received but ingestion is retired — skipping (person=%s)", person_id)
         return "skipped", 0, None, None
 
+    from api.services import statement_vault as vault
+
+    try:
+        vault_doc, _ = await vault.store_statement_document(
+            db,
+            person_id,
+            filename,
+            content,
+            source="email",
+            source_ref=msg_id,
+            content_type="application/pdf" if filename.lower().endswith(".pdf") else None,
+        )
+    except Exception:
+        logger.exception("email_ingest: failed to store statement in vault (non-fatal)")
+        vault_doc = None
+
+    async def _note(**fields) -> None:
+        if vault_doc is None:
+            return
+        try:
+            await vault.update_document_outcome(db, vault_doc, **fields)
+        except Exception:
+            logger.exception("email_ingest: failed to update vault outcome (non-fatal)")
+
     # Check investment PDFs (MMTC-PAMP Gold/Silver invoice, Protean NPS statement)
     # before bank-account resolution, since they create/update their own holdings.
     if filename.lower().endswith(".pdf"):
@@ -606,7 +630,16 @@ async def _process_statement_attachment(
             if inv is not None:
                 from sync.precious_metals_sync import sync_mmtc_pamp_invoice
                 res = await sync_mmtc_pamp_invoice(db, person_id, inv)
-                return ("inserted" if res["status"] != "duplicate" else "skipped"), (1 if res["status"] != "duplicate" else 0), None, None
+                is_dup = res["status"] == "duplicate"
+                await _note(
+                    status="parsed",
+                    parser_name="MmtcPampPdf",
+                    parser_label="MMTC-PAMP invoice",
+                    inserted=0 if is_dup else 1,
+                    skipped=1 if is_dup else 0,
+                    error=None,
+                )
+                return ("inserted" if not is_dup else "skipped"), (1 if not is_dup else 0), None, None
 
             from parsers.nps_statement_pdf import parse_protean_nps_pdf
             dob_pw = await get_dob(db, person_id)
@@ -656,13 +689,23 @@ async def _process_statement_attachment(
                 if nps_parsed is not None:
                     from sync.nps_sync import sync_nps_statement
                     res = await sync_nps_statement(db, person_id, nps_parsed)
+                    await _note(
+                        status="parsed",
+                        parser_name="ProteanNpsPdf",
+                        parser_label="Protean NPS statement",
+                        inserted=res["schemes_count"],
+                        skipped=0,
+                        error=None,
+                    )
                     return "inserted", res["schemes_count"], res["pran_last4"], None
             if "proteantech.in" in sender.lower() or "cra-nsdl.com" in sender.lower():
+                message = "Protean NPS PDF could not be unlocked or parsed — verify DOB/name or set an NPS holding password override in Settings"
+                await _note(status="failed", error=message[:500])
                 return (
                     "error",
                     0,
                     None,
-                    "Protean NPS PDF could not be unlocked or parsed — verify DOB/name or set an NPS holding password override in Settings",
+                    message,
                 )
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -733,7 +776,11 @@ async def _process_statement_attachment(
             "email_ingest: unresolved account last4=%s bank=%s subject=%r msg=%s",
             last4, bank, subject[:80], msg_id,
         )
-        return ("unresolved_account" if last4 is not None else "skipped"), 0, last4, None
+        if last4 is not None:
+            await _note(status="needs_account", error=None)
+            return ("unresolved_account", 0, last4, None)
+        await _note(status="unsupported", error="No matching account could be resolved for the attachment")
+        return ("skipped", 0, last4, None)
 
     dob = await get_dob(db, person_id)
     person = await db.get(Person, person_id)
@@ -754,7 +801,7 @@ async def _process_statement_attachment(
         candidates = _candidate_passwords(bank, person_name, dob, holding_last4 or last4, override) or [None]
 
         try:
-            inserted, _ = await ingest_statement_bytes(
+            inserted, skipped_count = await ingest_statement_bytes(
                 db,
                 holding_id=account_id,
                 person_id=person_id,
@@ -776,17 +823,27 @@ async def _process_statement_attachment(
                 f"{name} parsing '{filename}'" + (f": {msg}" if msg else "")
             )
             continue
+        await _note(
+            status="parsed",
+            inserted=inserted,
+            skipped=skipped_count,
+            error=None,
+            holding_id=account_id,
+        )
         return ("inserted" if inserted > 0 else "skipped"), inserted, last4, None
 
     if last_error is not None:
         logger.info("email_ingest: statement parse failed for '%s': %s", filename, last_error)
+        await _note(status="failed", error=str(last_error)[:500])
         return "error", 0, last4, str(last_error)[:500]
 
     logger.info(
         "email_ingest: no unlock data for person_id=%s bank=%s — statement skipped (set DOB in Settings)",
         person_id, bank,
     )
-    return "skipped", 0, last4, "Missing DOB or statement unlock password in Settings"
+    message = "Missing DOB or statement unlock password in Settings"
+    await _note(status="unsupported", error=message)
+    return "skipped", 0, last4, message
 
 
 async def _try_axis_cc_email_summary_backup(

@@ -381,6 +381,7 @@ Recent additive migrations (run `alembic upgrade head` after pulling):
 - `0042` — merchant delete keeps stored merchant text (`ON DELETE SET NULL`)
 - `0043` — stored `merchant_match_key` for exact historical merchant matching
 - `0044` — `rejected_transfer_pairs` memory for transfer auto-matching
+- `0045` — `statement_documents` (Statement Vault) and `csv_import_profiles`
 
 Optional `.env` variables for Web Push notifications:
 ```env

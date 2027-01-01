@@ -56,6 +56,11 @@
 - `rejected_transfer_pairs` — ordered `(person_id, txn_a_id, txn_b_id)` PK + `txn_a_id < txn_b_id` check. Dismissed debit↔credit suggestions are skipped until the memory row is removed.
 - Suggestions themselves are derived on read (`api/services/transfer_matching.py`) from unpaired transactions ±7 days apart; confirm applies `transfer_pair_id` + a kind (`funds_movement`/`cc_payment`/`investment_contribution`/`loan_payment`).
 
+## Statement Vault + CSV profiles (migration 0045)
+- `statement_documents` — private vault row per persisted statement file (`documents_dir/statements/{person_id}/`), SHA-256 unique per person, `status` (`parsed`/`needs_account`/`needs_review`/`unsupported`/`failed`), parser info, inserted/skipped counts, `source` (`upload`/`email`) + `source_ref`. Manual uploads and Gmail statement attachments both persist here; `/v1/statements/vault` lists, downloads, assigns (re-parses) and deletes.
+- `csv_import_profiles` — person-owned saved CSV column mappings (`name`, `mapping`, `date_format`, `amount_mode`), unique per person; `/v1/imports/profiles` CRUD.
+- AI PDF fallback (`api/services/statement_ai.py`, opt-in `use_ai=true` on upload only): sends extracted statement text to the configured LLM and flags inserted rows `needs_review`; `parsers/pdf_text.py` is the shared PDF→text helper.
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);

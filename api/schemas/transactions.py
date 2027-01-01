@@ -158,3 +158,5 @@ class UploadResult(BaseModel):
     parser_label: str | None = None
     inserted: int
     skipped: int
+    document_id: str | None = None
+    vault_status: str | None = None

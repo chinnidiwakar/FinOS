@@ -190,6 +190,35 @@ async def suggest_mapping(preview: dict) -> dict:
     return preview
 
 
+def validate_profile_mapping(mapping: dict, date_format: str, amount_mode: str) -> None:
+    """Validate a saved CSV mapping profile (no file headers available yet)."""
+    if date_format not in _DATE_LABELS:
+        raise ValueError("Choose a supported date format")
+    if amount_mode not in _AMOUNT_MODES:
+        raise ValueError("Amount mode must be signed or debit_credit")
+    if not isinstance(mapping, dict):
+        raise ValueError("Mapping is required")
+    unknown = set(mapping) - _MAP_KEYS
+    if unknown:
+        raise ValueError("Mapping contains an unknown field")
+    used = []
+    for _key, column in mapping.items():
+        if column in (None, ""):
+            continue
+        if not isinstance(column, str):
+            raise ValueError("Mapped columns must be strings")
+        used.append(column)
+    if len(used) != len(set(used)):
+        raise ValueError("Each field needs its own column")
+    if not mapping.get("date") or not mapping.get("description"):
+        raise ValueError("Map the date and description columns before parsing")
+    if amount_mode == "debit_credit":
+        if not mapping.get("debit") or not mapping.get("credit"):
+            raise ValueError("Map both debit and credit columns before parsing")
+    elif not mapping.get("amount"):
+        raise ValueError("Map the amount column before parsing")
+
+
 def _validate_mapping(mapping: dict, headers: list[str], date_format: str, amount_mode: str) -> None:
     if date_format not in _DATE_LABELS:
         raise ValueError("Choose a supported date format")
