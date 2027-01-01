@@ -69,13 +69,16 @@ async def historical_matches(session: AsyncSession, person_id: UUID, merchant: M
     """Same exact matching as ingest, paginated in SQL, never steal another link."""
     catalog = await load_catalog(session, person_id)
     keys = [name for name, match in catalog.items() if match.id == merchant.id]
+    # Stored key is the ingest matcher. Fall back to the same collapse for any
+    # row written before migration 0043.
     clean = func.trim(func.regexp_replace(Transaction.merchant_clean, r"\s+", " ", "g"))
     description = func.trim(func.regexp_replace(Transaction.description_raw, r"\s+", " ", "g"))
     label = func.lower(func.coalesce(func.nullif(clean, ""), description))
+    match_key = func.coalesce(Transaction.merchant_match_key, label)
     return select(Transaction).where(
         Transaction.person_id == person_id,
         or_(
-            and_(Transaction.merchant_id.is_(None), label.in_(keys)),
+            and_(Transaction.merchant_id.is_(None), match_key.in_(keys)),
             and_(Transaction.merchant_id == merchant.id,
                  Transaction.merchant_clean.is_distinct_from(merchant.canonical_name)),
         ),

@@ -374,6 +374,12 @@ Recent additive migrations (run `alembic upgrade head` after pulling):
 - `0035` — `invite_codes`, `dismissed_duplicate_pairs`, `app_settings` (`signups_enabled` toggle)
 - `0036` — `budgets`, `goals`, `goal_pledges`, `tags`, `transaction_tags`, `transaction_attachments`
 - `0037` — `user_mfa`, `loans`, `retirement_plans`, `web_push_subscriptions`
+- `0038` — tracking, forex, and insight columns
+- `0039` — bank SMS confirmed; incomplete rows stay pending
+- `0040` — custom categories, amount-bounded rules, tags, CSV import
+- `0041` — transfer pairing and private merchants
+- `0042` — merchant delete keeps stored merchant text (`ON DELETE SET NULL`)
+- `0043` — stored `merchant_match_key` for exact historical merchant matching
 
 Optional `.env` variables for Web Push notifications:
 ```env

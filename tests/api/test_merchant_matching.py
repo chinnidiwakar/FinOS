@@ -94,3 +94,25 @@ async def test_match_preserves_classifications_and_explicit_overrides(db_session
     assert all(t.merchant_id == m.id for t in rows)
     assert [t.category for t in rows] == ["Rule", None, None, None, "Food"]
     assert rows[3].user_category == "Manual" and not rows[4].needs_review
+
+
+async def test_merchant_match_key_follows_clean_or_description(db_session):
+    db = db_session
+    owner, account, _ = await _person_accounts(db)
+    spaced = entry(owner, account, " Corner  SHOP ")
+    blank = entry(owner, account, None)
+    blank.description_raw = "  UPI   CORNER  "
+    db.add_all([spaced, blank])
+    await db.commit()
+    await db.refresh(spaced)
+    await db.refresh(blank)
+    assert spaced.merchant_match_key == "corner shop"
+    assert blank.merchant_match_key == "upi corner"
+    m = await merchants.create_merchant(schemas.MerchantCreate(
+        canonical_name="Corner", aliases=["corner shop"]), db, owner.id)
+    preview = await merchants.preview_matches(m.id, db, owner.id)
+    assert preview.total == 1 and preview.items[0].id == spaced.id
+    spaced.merchant_clean = "Different"
+    await db.commit()
+    await db.refresh(spaced)
+    assert spaced.merchant_match_key == "different"

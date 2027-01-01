@@ -4,7 +4,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text, Time, UniqueConstraint, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text, Time, UniqueConstraint, event, func
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -81,6 +81,7 @@ class Transaction(Base):
         Index("ix_transactions_txn_type", "txn_type"),
         Index("ix_transactions_category", "category"),
         Index("ix_transactions_merchant_clean", "merchant_clean"),
+        Index("ix_transactions_merchant_match_key", "merchant_match_key"),
         Index("ix_transactions_counterparty_id", "counterparty_id"),
         Index("ix_transactions_nature", "nature"),
     )
@@ -104,6 +105,8 @@ class Transaction(Base):
     )
     description_raw: Mapped[str] = mapped_column(Text, nullable=False)  # verbatim — never modify
     merchant_clean: Mapped[str | None] = mapped_column(String)
+    # lowercase collapsed merchant_clean, else description_raw — historical exact match
+    merchant_match_key: Mapped[str | None] = mapped_column(String)
     merchant_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="SET NULL")
     )
@@ -229,3 +232,12 @@ class UserCategory(Base):
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+def _refresh_merchant_match_key(_mapper, _connection, target: Transaction) -> None:
+    label = (target.merchant_clean or "").strip() or (target.description_raw or "")
+    target.merchant_match_key = " ".join(label.lower().split()) or None
+
+
+event.listen(Transaction, "before_insert", _refresh_merchant_match_key)
+event.listen(Transaction, "before_update", _refresh_merchant_match_key)

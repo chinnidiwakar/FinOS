@@ -27,6 +27,9 @@
 | `txn_time` | Time-of-day, when known — sms/email carry one, statements never do (date-only). Set once at insert via `matcher.Candidate.txn_time`, never overwritten by a later statement merge. Used as a sort tiebreak alongside `txn_date` |
 | `notes` | Freeform user-editable note ("why was this payment made") — `PATCH /transactions/{id}/notes` |
 | `merchant_clean` | Display merchant; ledger `merchant` filter and search match this field |
+| `merchant_match_key` | Lowercase collapsed merchant or description used for exact catalog matching |
+| `nature` | "Not my money" classification (`lending`/`reimbursement`/`custody`/`borrowing`/`pass_through`). NULL = ordinary income/expense. Non-null rows are excluded from spend/income AND adjusted out of net worth. Set via `PATCH /transactions/{id}/nature` |
+| `counterparty_id` | FK → `counterparties.id` (NULL = unnamed). Names live once in `counterparties`; balances are derived by SUM over that person's transactions — see `api/services/counterparty.py` |
 
 ## Transaction catalog / import (migration 0040)
 - `user_categories` — person-owned custom category names (`GET/POST/PATCH/DELETE /v1/categories/custom`).
@@ -44,8 +47,10 @@
 ## Merchant links (migration 0042)
 - `transactions.merchant_id` now uses `ON DELETE SET NULL`, so deleting a catalog merchant keeps the stored merchant text.
 - New rows match an exact private name or alias. Historical rows change only after `GET /v1/merchants/{id}/matches` and `POST /v1/merchants/{id}/apply`.
-| `nature` | "Not my money" classification (`lending`/`reimbursement`/`custody`/`borrowing`/`pass_through`). NULL = ordinary income/expense. Non-null rows are excluded from spend/income AND adjusted out of net worth. Set via `PATCH /transactions/{id}/nature` |
-| `counterparty_id` | FK → `counterparties.id` (NULL = unnamed). Names live once in `counterparties`; balances are derived by SUM over that person's transactions — see `api/services/counterparty.py` |
+
+## Merchant match key (migration 0043)
+- `transactions.merchant_match_key` stores the lowercase, whitespace-collapsed `merchant_clean` (or `description_raw` when the merchant is blank).
+- Historical preview/apply matches this stored key instead of recomputing `regexp_replace` on every row.
 
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
