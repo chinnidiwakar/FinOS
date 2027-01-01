@@ -52,13 +52,33 @@ _STALE_RECURRING_BILL_DAYS = 15  # auto-dismiss a recurring bill this many days
 def display_status(bill: Bill, today: date | None = None) -> str:
     """Compute the display state from persisted status + due_date."""
     if bill.status != "open":
-        return bill.status          # "paid" | "dismissed"
+        return bill.status          # "paid" | "dismissed" | "skipped"
     today = today or date.today()
+    snoozed_until = getattr(bill, "snoozed_until", None)
+    if snoozed_until is not None and snoozed_until >= today:
+        return "snoozed"
     if bill.due_date < today:
         return "overdue"
     if (bill.due_date - today).days <= DUE_SOON_DAYS:
         return "due_soon"
     return "upcoming"
+
+
+def series_tolerance(paid_amounts: list[Decimal], *, default: float = 0.02) -> Decimal:
+    """Adaptive amount tolerance from a bill series' prior paid amounts.
+
+    Wide spread → looser tolerance (clamped 2%..20%); sparse/flat history keeps
+    the 2% default. Mirrors _amounts_match's fractional style.
+    """
+    values = [abs(Decimal(str(a))) for a in paid_amounts if a]
+    if len(values) < 2:
+        return Decimal(str(default))
+    expected = sum(values, Decimal("0")) / len(values)
+    if expected <= 0:
+        return Decimal(str(default))
+    spread = max(values) - min(values)
+    ratio = spread / (2 * expected)
+    return max(Decimal(str(default)), min(Decimal("0.20"), ratio))
 
 
 def days_until_due(bill: Bill, today: date | None = None) -> int:
@@ -242,6 +262,9 @@ def _find_payment_for(
     txns: list[Transaction],
     claimed: set[UUID],
     siblings: list[tuple[UUID, Decimal]] | None = None,
+    *,
+    tol: Decimal = Decimal("0.02"),
+    rejected_txn_ids: frozenset[UUID] = frozenset(),
 ) -> Transaction | None:
     """
     Return the transaction that most plausibly settles this bill, or None.
@@ -268,7 +291,7 @@ def _find_payment_for(
         ceiling = abs(bill.amount_due) * MAX_OVERPAYMENT
         best: Transaction | None = None
         for t in txns:
-            if t.id in claimed:
+            if t.id in claimed or t.id in rejected_txn_ids:
                 continue
             if bill.account_id and t.account_id != bill.account_id:
                 continue
@@ -298,7 +321,7 @@ def _find_payment_for(
         # as inherently trustworthy as a credit landing directly on the card,
         # so "≥min_due" isn't enough; require ~amount_due (`_amounts_match`).
         for t in txns:
-            if t.id in claimed:
+            if t.id in claimed or t.id in rejected_txn_ids:
                 continue
             if t.txn_type != TxnType.cc_payment:
                 continue
@@ -306,7 +329,7 @@ def _find_payment_for(
                 continue
             if not (lo <= t.txn_date <= hi):
                 continue
-            if _amounts_match(t.amount, bill.amount_due):
+            if _amounts_match(t.amount, bill.amount_due, tol=float(tol)):
                 return t
         return None
 
@@ -315,13 +338,13 @@ def _find_payment_for(
     hi = bill.due_date + timedelta(days=7)
     biller_key = bill.biller.lower()
     for t in txns:
-        if t.id in claimed:
+        if t.id in claimed or t.id in rejected_txn_ids:
             continue
         if t.amount >= 0:                       # must be an outflow
             continue
         if not (lo <= t.txn_date <= hi):
             continue
-        if not _amounts_match(t.amount, bill.amount_due):
+        if not _amounts_match(t.amount, bill.amount_due, tol=float(tol)):
             continue
         norm = normalize_merchant(t.description_raw)
         key = norm[1].lower() if norm else (t.merchant_clean or "").lower()
@@ -381,10 +404,39 @@ async def reconcile_bills(db: AsyncSession, person_id: UUID) -> int:
         if sib_account_id:
             siblings_by_account.setdefault(sib_account_id, []).append((sib_id, sib_amount))
 
+    # Reject memory + adaptive tolerance per bill series (learned from paid history).
+    from api.models.bill_occurrences import RejectedBillPayment
+
+    rejected_res = await db.execute(
+        select(RejectedBillPayment.bill_id, RejectedBillPayment.txn_id).where(
+            RejectedBillPayment.person_id == person_id
+        )
+    )
+    rejected_by_bill: dict[UUID, set[UUID]] = {}
+    for bill_id, txn_id in rejected_res:
+        rejected_by_bill.setdefault(bill_id, set()).add(txn_id)
+
+    paid_history_res = await db.execute(
+        select(Bill.kind, Bill.biller, Bill.amount_due).where(
+            Bill.person_id == person_id, Bill.status == "paid"
+        )
+    )
+    paid_history: dict[tuple[str, str], list[Decimal]] = {}
+    for kind, biller, amount in paid_history_res:
+        paid_history.setdefault((kind, biller), []).append(Decimal(str(amount)))
+
     reconciled = 0
     for bill in sorted(open_bills, key=lambda b: b.due_date):
         siblings = siblings_by_account.get(bill.account_id, []) if bill.account_id else None
-        payment = _find_payment_for(bill, txns, claimed, siblings)
+        tol = series_tolerance(paid_history.get((bill.kind, bill.biller), []))
+        payment = _find_payment_for(
+            bill,
+            txns,
+            claimed,
+            siblings,
+            tol=tol,
+            rejected_txn_ids=frozenset(rejected_by_bill.get(bill.id, ())),
+        )
         if payment is not None:
             claimed.add(payment.id)
             paid_at = datetime.combine(payment.txn_date, datetime.min.time(), tzinfo=timezone.utc)

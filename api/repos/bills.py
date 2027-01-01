@@ -286,6 +286,30 @@ async def reopen(db: AsyncSession, person_id: UUID, bill_id: UUID) -> Bill | Non
     bill.status = "open"
     bill.paid_txn_id = None
     bill.paid_at = None
+    bill.snoozed_until = None
     bill.auto_reconcile = False
+    await db.flush()
+    return bill
+
+
+async def set_snooze(
+    db: AsyncSession, person_id: UUID, bill_id: UUID, until: date | None
+) -> Bill | None:
+    """Snooze reminders until `until` (inclusive), or clear the snooze with None."""
+    bill = await get_bill(db, person_id, bill_id)
+    if bill is None:
+        return None
+    bill.snoozed_until = until
+    await db.flush()
+    return bill
+
+
+async def mark_skipped(db: AsyncSession, person_id: UUID, bill_id: UUID) -> Bill | None:
+    """Skip this occurrence (no reminders; kept out of overdue counts)."""
+    bill = await get_bill(db, person_id, bill_id)
+    if bill is None:
+        return None
+    bill.status = "skipped"
+    bill.snoozed_until = None
     await db.flush()
     return bill

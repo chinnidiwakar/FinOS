@@ -39,5 +39,9 @@ class Bill(Base):
     paid_txn_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     auto_reconcile: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", default=True)
+    bill_type: Mapped[str] = mapped_column(String(24), nullable=False, server_default="bill", default="bill")
+    snoozed_until: Mapped[date | None] = mapped_column(Date)
+    installment_no: Mapped[int | None]
+    installment_total: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

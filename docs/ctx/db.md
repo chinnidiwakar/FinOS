@@ -61,6 +61,13 @@
 - `csv_import_profiles` — person-owned saved CSV column mappings (`name`, `mapping`, `date_format`, `amount_mode`), unique per person; `/v1/imports/profiles` CRUD.
 - AI PDF fallback (`api/services/statement_ai.py`, opt-in `use_ai=true` on upload only): sends extracted statement text to the configured LLM and flags inserted rows `needs_review`; `parsers/pdf_text.py` is the shared PDF→text helper.
 
+## Bill occurrence engine (migration 0046)
+- `bills` gains `bill_type` (`bill|subscription|installment|income|transfer`), `snoozed_until`, `installment_no`, `installment_total`; persisted `status` accepts `skipped`, display status adds `snoozed`.
+- `rejected_bill_payments` — reject memory for payment candidates (`/v1/bills/{id}/reject-payment`); `reconcile_bills` also learns an adaptive tolerance from paid history.
+- `paycheck_schedules` — planned income schedules expanded on the calendar (`/v1/paychecks` CRUD).
+- `calendar_feeds` — tokenised ICS feeds (`/v1/calendar/feed` create/rotate/revoke; public `/v1/calendar/bills.ics?token=…`).
+- New bill routes: `/v1/bills/calendar?from&to`, `/{id}/payment-candidates`, `/{id}/confirm-payment`, `/{id}/reject-payment`, `/{id}/price-history`.
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);

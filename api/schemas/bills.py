@@ -29,6 +29,11 @@ class BillRead(BaseModel):
     # Last time this row was touched by the bills job (materialize/reconcile)
     # or a user action — lets the UI show how fresh this bill's state is.
     updated_at: datetime
+    bill_type: str = "bill"
+    snoozed_until: date | None = None
+    is_snoozed: bool = False
+    installment_no: int | None = None
+    installment_total: int | None = None
 
     model_config = {"from_attributes": True}
 
@@ -50,13 +55,60 @@ class BillCreate(BaseModel):
     due_date: date
     account_id: UUID | None = None
     statement_period: str | None = None
+    bill_type: str = "bill"
+    installment_no: int | None = None
+    installment_total: int | None = None
 
 
 class BillPatch(BaseModel):
-    status: str | None = None       # "paid" | "dismissed" | "open"
+    status: str | None = None       # "paid" | "dismissed" | "open" | "skipped"
     kind: str | None = None         # "cc_statement" | "utility" | "subscription" | "rent" | "other"
     category: str | None = None     # "credit_card" | "electricity" | "gas" | "wifi" | "mobile" | "subscription" | "rent" | "other"
+    bill_type: str | None = None
+    snoozed_until: date | None = None
+    installment_no: int | None = None
+    installment_total: int | None = None
 
 
 class BillDigestRead(BaseModel):
     text: str | None = None         # None if nothing notable today or no LLM key configured
+
+
+class PaymentCandidateRead(BaseModel):
+    txn_id: UUID
+    txn_date: date
+    amount: Decimal
+    description: str
+    confidence: str                 # high | medium | low
+    reason: str
+
+
+class ConfirmBillPaymentRequest(BaseModel):
+    txn_id: UUID
+
+
+class RejectBillPaymentRequest(BaseModel):
+    txn_id: UUID
+
+
+class PriceHistoryEntry(BaseModel):
+    bill_id: UUID
+    due_date: date
+    amount_due: Decimal
+    status: str
+    paid_at: datetime | None = None
+    delta_pct: float | None = None  # change vs the previous occurrence in the series
+
+
+class CalendarEventRead(BaseModel):
+    date: date
+    type: str                       # bill | paycheck
+    bill_id: UUID | None = None
+    paycheck_id: UUID | None = None
+    title: str
+    amount: Decimal
+    status: str
+    bill_type: str = "bill"
+    installment_no: int | None = None
+    installment_total: int | None = None
+    account_id: UUID | None = None

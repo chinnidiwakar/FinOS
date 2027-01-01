@@ -382,6 +382,7 @@ Recent additive migrations (run `alembic upgrade head` after pulling):
 - `0043` — stored `merchant_match_key` for exact historical merchant matching
 - `0044` — `rejected_transfer_pairs` memory for transfer auto-matching
 - `0045` — `statement_documents` (Statement Vault) and `csv_import_profiles`
+- `0046` — bill occurrence fields, `rejected_bill_payments`, `paycheck_schedules`, `calendar_feeds`
 
 Optional `.env` variables for Web Push notifications:
 ```env

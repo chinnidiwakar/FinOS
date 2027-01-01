@@ -13,12 +13,24 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from api.core.deps import DB, PersonID
 from api.repos import bill_digests
 from api.repos import bills as repo
-from api.schemas.bills import BillCreate, BillDigestRead, BillPatch, BillRead, BillsSummary
+from api.schemas.bills import (
+    BillCreate,
+    BillDigestRead,
+    BillPatch,
+    BillRead,
+    BillsSummary,
+    CalendarEventRead,
+    ConfirmBillPaymentRequest,
+    PaymentCandidateRead,
+    PriceHistoryEntry,
+    RejectBillPaymentRequest,
+)
+from api.services import bill_occurrences as occ
 from api.services.bills import days_until_due, display_status
 
 router = APIRouter()
@@ -53,6 +65,11 @@ def _to_read(bill, today: date) -> BillRead:
         paid_at=bill.paid_at,
         paid_via=_paid_via(bill),
         updated_at=bill.updated_at,
+        bill_type=bill.bill_type or "bill",
+        snoozed_until=bill.snoozed_until,
+        is_snoozed=display_status(bill, today) == "snoozed",
+        installment_no=bill.installment_no,
+        installment_total=bill.installment_total,
     )
 
 
@@ -100,15 +117,73 @@ async def create_bill(body: BillCreate, person_id: PersonID, db: DB):
         statement_period=body.statement_period,
         source="manual",
     )
+    bill.bill_type = body.bill_type
+    bill.installment_no = body.installment_no
+    bill.installment_total = body.installment_total
     await db.commit()
     await db.refresh(bill)  # see the comment in patch_bill — same onupdate/expiry issue on a re-add conflict-update
     return _to_read(bill, date.today())
 
 
+@router.get("/calendar", response_model=list[CalendarEventRead])
+async def bills_calendar(
+    person_id: PersonID,
+    db: DB,
+    from_date: date = Query(alias="from"),
+    to_date: date = Query(alias="to"),
+):
+    try:
+        return await occ.calendar_events(db, person_id, from_date, to_date)
+    except occ.BillOccurrenceError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+@router.get("/{bill_id}/payment-candidates", response_model=list[PaymentCandidateRead])
+async def bill_payment_candidates(
+    bill_id: UUID, person_id: PersonID, db: DB, limit: int = Query(default=5, ge=1, le=20)
+):
+    limit = limit if isinstance(limit, int) else 5
+    try:
+        return await occ.payment_candidates(db, person_id, bill_id, limit)
+    except occ.BillOccurrenceError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+@router.post("/{bill_id}/confirm-payment", response_model=BillRead)
+async def confirm_bill_payment(
+    bill_id: UUID, body: ConfirmBillPaymentRequest, person_id: PersonID, db: DB
+):
+    try:
+        bill = await occ.confirm_bill_payment(db, person_id, bill_id, body.txn_id)
+    except occ.BillOccurrenceError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    return _to_read(bill, date.today())
+
+
+@router.post("/{bill_id}/reject-payment")
+async def reject_bill_payment(
+    bill_id: UUID, body: RejectBillPaymentRequest, person_id: PersonID, db: DB
+):
+    try:
+        await occ.reject_bill_payment(db, person_id, bill_id, body.txn_id)
+    except occ.BillOccurrenceError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    return {"ok": True}
+
+
+@router.get("/{bill_id}/price-history", response_model=list[PriceHistoryEntry])
+async def bill_price_history(bill_id: UUID, person_id: PersonID, db: DB):
+    try:
+        return await occ.price_history(db, person_id, bill_id)
+    except occ.BillOccurrenceError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
 @router.patch("/{bill_id}", response_model=BillRead)
 async def patch_bill(bill_id: UUID, body: BillPatch, person_id: PersonID, db: DB):
-    if body.status is None and body.kind is None and body.category is None:
-        raise HTTPException(status_code=400, detail="Provide status, kind, or category to update")
+    fields = body.model_fields_set
+    if not fields:
+        raise HTTPException(status_code=400, detail="Provide a field to update")
 
     bill = None
     if body.status is not None:
@@ -118,12 +193,16 @@ async def patch_bill(bill_id: UUID, body: BillPatch, person_id: PersonID, db: DB
             bill = await repo.dismiss(db, person_id, bill_id)
         elif body.status == "open":
             bill = await repo.reopen(db, person_id, bill_id)
+        elif body.status == "skipped":
+            bill = await repo.mark_skipped(db, person_id, bill_id)
         else:
-            raise HTTPException(status_code=400, detail="status must be 'paid', 'dismissed', or 'open'")
+            raise HTTPException(
+                status_code=400, detail="status must be 'paid', 'dismissed', 'open', or 'skipped'"
+            )
         if bill is None:
             raise HTTPException(status_code=404, detail="Bill not found")
 
-    if body.kind is not None or body.category is not None:
+    if fields - {"status"}:
         if bill is None:
             from sqlalchemy import select
             from api.models.bills import Bill
@@ -133,10 +212,18 @@ async def patch_bill(bill_id: UUID, body: BillPatch, person_id: PersonID, db: DB
             bill = res.scalar_one_or_none()
         if bill is None:
             raise HTTPException(status_code=404, detail="Bill not found")
-        if body.kind is not None:
+        if "kind" in fields and body.kind is not None:
             bill.kind = body.kind
-        if body.category is not None:
+        if "category" in fields and body.category is not None:
             bill.category = body.category
+        if "bill_type" in fields and body.bill_type is not None:
+            bill.bill_type = body.bill_type
+        if "snoozed_until" in fields:
+            bill.snoozed_until = body.snoozed_until
+        if "installment_no" in fields:
+            bill.installment_no = body.installment_no
+        if "installment_total" in fields:
+            bill.installment_total = body.installment_total
 
     await db.commit()
     # updated_at has onupdate=func.now() — its server-computed value gets
