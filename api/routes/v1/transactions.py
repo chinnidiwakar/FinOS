@@ -25,6 +25,7 @@ from api.schemas.transactions import (
 )
 from api.services.counterparty import find_or_create_counterparty
 from api.services.merchant_matching import match_new_transactions
+from api.services.transfer_matching import TransferMatchError, apply_transfer_pair
 
 router = APIRouter()
 
@@ -444,35 +445,17 @@ def _already_paired(txn: Transaction) -> bool:
 
 @router.post("/link-transfer", response_model=TransactionRead)
 async def link_transfer(body: LinkTransferRequest, db: DB, person_id: PersonID):
-    if body.txn_id == body.counter_txn_id:
-        raise HTTPException(status_code=422, detail="Choose two different transactions")
-    result = await db.execute(
-        select(Transaction).where(
-            Transaction.person_id == person_id,
-            Transaction.id.in_([body.txn_id, body.counter_txn_id]),
+    try:
+        left, _right, _pair_id = await apply_transfer_pair(
+            db,
+            person_id,
+            body.txn_id,
+            body.counter_txn_id,
+            kind="funds_movement",
+            allow_tolerance=False,
         )
-    )
-    rows = {txn.id: txn for txn in result.scalars()}
-    left = rows.get(body.txn_id)
-    right = rows.get(body.counter_txn_id)
-    if left is None or right is None:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-    if _already_paired(left) or _already_paired(right):
-        raise HTTPException(status_code=422, detail="One of these transactions is already linked")
-    if left.account_id == right.account_id:
-        raise HTTPException(status_code=422, detail="Transfer legs must belong to different accounts")
-    if left.amount == 0 or right.amount == 0 or (left.amount > 0) == (right.amount > 0):
-        raise HTTPException(status_code=422, detail="Transfer legs must have opposite directions")
-    if abs(left.amount) != abs(right.amount):
-        raise HTTPException(status_code=422, detail="Transfer legs must have the same amount")
-    pair_id = uuid.uuid4()
-    for txn in (left, right):
-        txn.txn_type = TxnType.transfer
-        txn.user_category = _TRANSFER_CATEGORY
-        txn.transfer_pair_id = pair_id
-        txn.needs_review = False
-    await db.commit()
-    await db.refresh(left)
+    except TransferMatchError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
     return left
 
 

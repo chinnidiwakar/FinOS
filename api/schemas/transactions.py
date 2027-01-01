@@ -117,6 +117,7 @@ class NatureUpdate(BaseModel):
 CATEGORY_TO_TXN_TYPE: dict[str, TxnType] = {
     "Transfer":             TxnType.transfer,
     "Credit Card Payment":  TxnType.cc_payment,
+    "Loan Payment":         TxnType.loan_payment,
     "Investments":          TxnType.investment,
     "Refund":               TxnType.refund,
 }

@@ -52,6 +52,10 @@
 - `transactions.merchant_match_key` stores the lowercase, whitespace-collapsed `merchant_clean` (or `description_raw` when the merchant is blank).
 - Historical preview/apply matches this stored key instead of recomputing `regexp_replace` on every row.
 
+## Transfer auto-matching (migration 0044)
+- `rejected_transfer_pairs` — ordered `(person_id, txn_a_id, txn_b_id)` PK + `txn_a_id < txn_b_id` check. Dismissed debit↔credit suggestions are skipped until the memory row is removed.
+- Suggestions themselves are derived on read (`api/services/transfer_matching.py`) from unpaired transactions ±7 days apart; confirm applies `transfer_pair_id` + a kind (`funds_movement`/`cc_payment`/`investment_contribution`/`loan_payment`).
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);
