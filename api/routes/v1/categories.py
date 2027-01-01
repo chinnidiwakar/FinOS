@@ -1,3 +1,4 @@
+from datetime import date
 from fastapi import APIRouter, HTTPException
 from uuid import UUID
 
@@ -8,9 +9,10 @@ from api.repos.category_rules import (
 from api.repos.transactions import list_used_categories
 from api.schemas.categories import (
     ApplyResult, CategoryRuleCreate, CategoryRuleRead, CategoryRuleUpdate,
+    CustomCategoryCreate, CustomCategoryRead, CustomCategoryUpdate,
     RulePreviewRequest, RulePreviewResult, RulePreviewSample, STANDARD_CATEGORIES,
 )
-from api.services.categorization import rule_covers, run_categorization
+from api.services.categorization import apply_rules, rule_covers, run_categorization
 
 router = APIRouter()
 
@@ -27,6 +29,87 @@ async def get_used_categories(db: DB, person_id: PersonID):
     return await list_used_categories(db, person_id)
 
 
+@router.get("/custom", response_model=list[CustomCategoryRead])
+async def list_custom_categories(db: DB, person_id: PersonID):
+    from sqlalchemy import select
+    from api.models.transactions import UserCategory
+    rows = (
+        await db.execute(
+            select(UserCategory).where(UserCategory.person_id == person_id).order_by(UserCategory.name)
+        )
+    ).scalars().all()
+    return list(rows)
+
+
+@router.post("/custom", response_model=CustomCategoryRead, status_code=201)
+async def create_custom_category(body: CustomCategoryCreate, db: DB, person_id: PersonID):
+    from sqlalchemy import func, select
+    from api.models.transactions import UserCategory
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Category name cannot be empty")
+    existing = (
+        await db.execute(
+            select(UserCategory).where(
+                UserCategory.person_id == person_id,
+                func.lower(UserCategory.name) == name.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        return existing
+    row = UserCategory(person_id=person_id, name=name)
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+@router.patch("/custom/{category_id}", response_model=CustomCategoryRead)
+async def rename_custom_category(
+    category_id: UUID, body: CustomCategoryUpdate, db: DB, person_id: PersonID
+):
+    from sqlalchemy import select, update as sa_update
+    from api.models.transactions import Transaction, UserCategory
+
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Category name cannot be empty")
+    row = (
+        await db.execute(
+            select(UserCategory).where(UserCategory.id == category_id, UserCategory.person_id == person_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    old_name = row.name
+    row.name = name
+    if old_name != name:
+        await db.execute(
+            sa_update(Transaction)
+            .where(Transaction.person_id == person_id, Transaction.user_category == old_name)
+            .values(user_category=name)
+        )
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+@router.delete("/custom/{category_id}", status_code=204)
+async def delete_custom_category(category_id: UUID, db: DB, person_id: PersonID):
+    from sqlalchemy import select
+    from api.models.transactions import UserCategory
+    row = (
+        await db.execute(
+            select(UserCategory).where(UserCategory.id == category_id, UserCategory.person_id == person_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Category not found")
+    await db.delete(row)
+    await db.commit()
+
+
 @router.get("/rules", response_model=list[CategoryRuleRead])
 async def get_rules(db: DB, person_id: PersonID):
     return await list_rules(db, person_id)
@@ -34,7 +117,9 @@ async def get_rules(db: DB, person_id: PersonID):
 
 @router.post("/rules", response_model=CategoryRuleRead, status_code=201)
 async def post_rule(body: CategoryRuleCreate, db: DB, person_id: PersonID):
-    return await create_rule(db, person_id=person_id, source="user", **body.model_dump())
+    rule = await create_rule(db, person_id=person_id, source="user", **body.model_dump())
+    await apply_rules(db, person_id)
+    return rule
 
 
 def _check_owned(rule, person_id: UUID) -> None:
@@ -59,7 +144,9 @@ async def patch_rule(rule_id: UUID, body: CategoryRuleUpdate, db: DB, person_id:
             re.compile(eff_pat)
         except re.error as e:
             raise HTTPException(status_code=422, detail=f"Invalid regex pattern: {e}")
-    return await update_rule(db, rule, **updates)
+    updated = await update_rule(db, rule, **updates)
+    await apply_rules(db, person_id)
+    return updated
 
 
 @router.delete("/rules/{rule_id}", status_code=204)
@@ -79,7 +166,7 @@ async def preview_rule(body: RulePreviewRequest, db: DB, person_id: PersonID):
     from api.models.transactions import Transaction
 
     pattern = body.pattern.strip()
-    if not pattern:
+    if not pattern and body.amount_min is None and body.amount_max is None and body.amount_exact is None:
         return RulePreviewResult(match_count=0, samples=[])
 
     fake_rule = SimpleNamespace(
@@ -87,6 +174,9 @@ async def preview_rule(body: RulePreviewRequest, db: DB, person_id: PersonID):
         pattern=pattern,
         pattern_type=body.pattern_type,
         merchant_clean=body.merchant_clean.strip() if body.merchant_clean else None,
+        amount_min=body.amount_min,
+        amount_max=body.amount_max,
+        amount_exact=body.amount_exact,
     )
     txns = (
         await db.execute(
@@ -99,7 +189,7 @@ async def preview_rule(body: RulePreviewRequest, db: DB, person_id: PersonID):
     matched: list[Transaction] = []
     for t in txns:
         target = " ".join(filter(None, [t.merchant_clean, t.description_raw]))
-        if rule_covers(fake_rule, target):
+        if rule_covers(fake_rule, target, t.amount):
             matched.append(t)
 
     lim = max(1, min(body.limit, 50))
@@ -118,7 +208,16 @@ async def preview_rule(body: RulePreviewRequest, db: DB, person_id: PersonID):
 
 
 @router.post("/apply", response_model=ApplyResult)
-async def apply_categorization(db: DB, person_id: PersonID, use_llm: bool = True):
+async def apply_categorization(
+    db: DB,
+    person_id: PersonID,
+    use_llm: bool = True,
+    from_date: date | None = None,
+    to_date: date | None = None,
+):
     """Manually trigger categorization for all transactions. Safe to call anytime."""
+    if from_date or to_date:
+        updated = await apply_rules(db, person_id, from_date=from_date, to_date=to_date)
+        return ApplyResult(rules_applied=updated, llm_applied=0, total_updated=updated)
     result = await run_categorization(db, person_id, use_llm=use_llm)
     return ApplyResult(**result)

@@ -12,6 +12,8 @@ takes display precedence via COALESCE(user_category, category) in views.
 
 import logging
 import re
+from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -27,8 +29,11 @@ logger = logging.getLogger(__name__)
 # ── Rule engine ───────────────────────────────────────────────────────────────
 
 def _matches(rule: CategoryRule, text: str) -> bool:
+    pattern = (rule.pattern or "").strip()
+    if not pattern:
+        return True
     t = text.lower()
-    p = rule.pattern.lower()
+    p = pattern.lower()
     if rule.pattern_type == "contains":
         return p in t
     if rule.pattern_type == "exact":
@@ -42,12 +47,30 @@ def _matches(rule: CategoryRule, text: str) -> bool:
     return False
 
 
-def rule_covers(rule: CategoryRule, text: str) -> bool:
+def _amount_covers(rule: CategoryRule, amount: Decimal | None) -> bool:
+    if amount is None:
+        return True
+    value = abs(Decimal(amount))
+    exact = getattr(rule, "amount_exact", None)
+    minimum = getattr(rule, "amount_min", None)
+    maximum = getattr(rule, "amount_max", None)
+    if exact is not None and value != abs(Decimal(exact)):
+        return False
+    if minimum is not None and value < abs(Decimal(minimum)):
+        return False
+    if maximum is not None and value > abs(Decimal(maximum)):
+        return False
+    return True
+
+
+def rule_covers(rule: CategoryRule, text: str, amount: Decimal | None = None) -> bool:
     """Whether `rule` would fire against `text` — the merchant_clean scoping
     check plus the pattern match, factored out so rule_learning.py can ask
     "is this merchant already covered?" using the exact same logic the rule
     engine itself uses, instead of a second, driftable copy of it."""
     if rule.merchant_clean and rule.merchant_clean.lower() not in text.lower():
+        return False
+    if not _amount_covers(rule, amount):
         return False
     return _matches(rule, text)
 
@@ -86,7 +109,7 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
         # like "EMI" or "Shopping".
         if is_refund and rule.category not in CATEGORY_TO_TXN_TYPE:
             continue
-        if rule_covers(rule, target):
+        if rule_covers(rule, target, txn.amount):
             matched_rule_id = rule.id
             if txn.category != rule.category:
                 txn.category = rule.category
@@ -118,7 +141,12 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
     return changed_fields, matched_rule_id
 
 
-async def apply_rules(session: AsyncSession, person_id: UUID) -> int:
+async def apply_rules(
+    session: AsyncSession,
+    person_id: UUID,
+    from_date: date | None = None,
+    to_date: date | None = None,
+) -> int:
     """
     Apply all active rules to every transaction owned by person_id.
     Updates `category` (and `subcategory`) but NEVER `user_category`.
@@ -133,9 +161,12 @@ async def apply_rules(session: AsyncSession, person_id: UUID) -> int:
     if not rules:
         return 0
 
-    txns_result = await session.execute(
-        select(Transaction).where(Transaction.person_id == person_id)
-    )
+    q = select(Transaction).where(Transaction.person_id == person_id)
+    if from_date:
+        q = q.where(Transaction.txn_date >= from_date)
+    if to_date:
+        q = q.where(Transaction.txn_date <= to_date)
+    txns_result = await session.execute(q)
     txns = list(txns_result.scalars())
 
     updated = 0

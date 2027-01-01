@@ -21,6 +21,7 @@ class TransactionRead(BaseModel):
     description_raw: str
     merchant_clean: str | None
     txn_ref: str | None
+    transfer_pair_id: UUID | None = None
     category: str | None
     user_category: str | None
     notes: str | None
@@ -74,6 +75,27 @@ class TransactionUpdate(BaseModel):
     category: str | None = None
     txn_type: TxnType | None = None
     notes: str | None = None
+
+
+class BulkUpdateRequest(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=200)
+    user_category: str | None = None
+    notes: str | None = None
+    merchant: str | None = None
+    tag_ids: list[UUID] | None = None
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=200)
+
+
+class LinkTransferRequest(BaseModel):
+    txn_id: UUID
+    counter_txn_id: UUID
+
+
+class UnlinkTransferRequest(BaseModel):
+    txn_id: UUID
 
 
 class NatureUpdate(BaseModel):

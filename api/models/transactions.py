@@ -4,7 +4,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text, Time, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text, Time, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -126,6 +126,9 @@ class Transaction(Base):
     source: Mapped[str] = mapped_column(String, nullable=False, default="statement")
     # UPI / NEFT / IMPS reference number extracted from SMS/email — used for cross-source dedup
     txn_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Shared id for two existing ledger rows linked as a transfer. Kept separate
+    # from txn_ref so a UPI/NEFT reference is never overwritten by pairing.
+    transfer_pair_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     # lifecycle: 'provisional' (incomplete, e.g. unsettled forex) | 'confirmed' | 'manual'
     confidence: Mapped[str] = mapped_column(String, nullable=False, default="confirmed")
     # how many sources back this canonical transaction (SMS + statement = 2)
@@ -163,7 +166,11 @@ class Merchant(Base):
     __tablename__ = "merchants"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    canonical_name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    # NULL = shared seed catalog. Set = a merchant this person added.
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("persons.id", ondelete="CASCADE"), nullable=True
+    )
+    canonical_name: Mapped[str] = mapped_column(String, nullable=False)
     default_category: Mapped[str | None] = mapped_column(String)
     default_subcategory: Mapped[str | None] = mapped_column(String)
     aliases: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False, default=list)
@@ -192,6 +199,9 @@ class CategoryRule(Base):
     merchant_clean: Mapped[str | None] = mapped_column(String)
     category: Mapped[str] = mapped_column(String, nullable=False)
     subcategory: Mapped[str | None] = mapped_column(String)
+    amount_min: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    amount_max: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    amount_exact: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     priority: Mapped[int] = mapped_column(nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Bumped by the rule engine on every match — surfaces a rule that has
@@ -199,4 +209,21 @@ class CategoryRule(Base):
     # failing invisibly forever. See scripts/validate_data.py::check_dead_category_rules.
     hit_count: Mapped[int] = mapped_column(nullable=False, default=0)
     last_matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class UserCategory(Base):
+    """Person-owned custom category names, separate from the built-in catalog."""
+
+    __tablename__ = "user_categories"
+    __table_args__ = (
+        UniqueConstraint("person_id", "name", name="uq_user_categories_person_name"),
+        Index("ix_user_categories_person_id", "person_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("persons.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

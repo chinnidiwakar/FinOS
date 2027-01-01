@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -48,6 +49,9 @@ class CategoryRuleRead(BaseModel):
     merchant_clean: str | None
     category: str
     subcategory: str | None
+    amount_min: Decimal | None = None
+    amount_max: Decimal | None = None
+    amount_exact: Decimal | None = None
     priority: int
     is_active: bool
     hit_count: int
@@ -56,11 +60,14 @@ class CategoryRuleRead(BaseModel):
 
 
 class CategoryRuleCreate(BaseModel):
-    pattern: str
+    pattern: str = ""
     pattern_type: str = "contains"
     merchant_clean: str | None = None
     category: str
     subcategory: str | None = None
+    amount_min: Decimal | None = None
+    amount_max: Decimal | None = None
+    amount_exact: Decimal | None = None
     priority: int = 0
     is_active: bool = True
 
@@ -73,7 +80,9 @@ class CategoryRuleCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_regex_compiles(self) -> "CategoryRuleCreate":
-        if self.pattern_type == "regex":
+        if not (self.pattern or "").strip() and self.amount_min is None and self.amount_max is None and self.amount_exact is None:
+            raise ValueError("pattern or an amount bound is required")
+        if self.pattern_type == "regex" and (self.pattern or "").strip():
             try:
                 re.compile(self.pattern)
             except re.error as e:
@@ -87,6 +96,9 @@ class CategoryRuleUpdate(BaseModel):
     merchant_clean: str | None = None
     category: str | None = None
     subcategory: str | None = None
+    amount_min: Decimal | None = None
+    amount_max: Decimal | None = None
+    amount_exact: Decimal | None = None
     priority: int | None = None
     is_active: bool | None = None
 
@@ -115,9 +127,12 @@ class ApplyResult(BaseModel):
 
 
 class RulePreviewRequest(BaseModel):
-    pattern: str
+    pattern: str = ""
     pattern_type: str = "contains"
     merchant_clean: str | None = None
+    amount_min: Decimal | None = None
+    amount_max: Decimal | None = None
+    amount_exact: Decimal | None = None
     limit: int = 10
 
     @field_validator("pattern_type")
@@ -149,3 +164,18 @@ class RulePreviewSample(BaseModel):
 class RulePreviewResult(BaseModel):
     match_count: int
     samples: list[RulePreviewSample]
+
+
+class CustomCategoryCreate(BaseModel):
+    name: str
+
+
+class CustomCategoryUpdate(BaseModel):
+    name: str
+
+
+class CustomCategoryRead(BaseModel):
+    model_config = {"from_attributes": True}
+    id: UUID
+    name: str
+    created_at: datetime

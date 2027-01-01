@@ -21,6 +21,11 @@ class TagCreate(BaseModel):
     color: str | None = Field(default=None, max_length=20)
 
 
+class TagUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    color: str | None = Field(default=None, max_length=20)
+
+
 class TagRead(BaseModel):
     id: UUID
     name: str
@@ -68,6 +73,25 @@ async def create_tag(body: TagCreate, db: DB, person_id: PersonID):
         return TagRead(id=existing.id, name=existing.name, color=existing.color, txn_count=0, created_at=existing.created_at)
     tag = Tag(id=uuid4(), person_id=person_id, name=name, color=body.color)
     db.add(tag)
+    await db.commit()
+    await db.refresh(tag)
+    return TagRead(id=tag.id, name=tag.name, color=tag.color, txn_count=0, created_at=tag.created_at)
+
+
+@router.patch("/{tag_id}", response_model=TagRead)
+async def update_tag(tag_id: UUID, body: TagUpdate, db: DB, person_id: PersonID):
+    tag = (
+        await db.execute(select(Tag).where(Tag.id == tag_id, Tag.person_id == person_id))
+    ).scalar_one_or_none()
+    if not tag:
+        raise HTTPException(status_code=404, detail="Tag not found")
+    if body.name is not None:
+        name = body.name.strip().lstrip("#")
+        if not name:
+            raise HTTPException(status_code=422, detail="Tag name cannot be empty")
+        tag.name = name
+    if body.color is not None:
+        tag.color = body.color
     await db.commit()
     await db.refresh(tag)
     return TagRead(id=tag.id, name=tag.name, color=tag.color, txn_count=0, created_at=tag.created_at)

@@ -18,7 +18,9 @@ from api.models.holdings import Holding, HoldingFlow
 from api.models.transactions import NATURE_CATEGORY_LABELS, Transaction, TransactionSplit, TxnType, VALID_NATURES, MoneyNature
 from api.repos.holdings import adjust_wallet_balance, get_holding
 from api.schemas.transactions import (
-    CategoryUpdate, NatureUpdate, NoteUpdate, PaginatedTransactions,
+    BulkDeleteRequest, BulkUpdateRequest, CategoryUpdate, LinkTransferRequest,
+    UnlinkTransferRequest,
+    NatureUpdate, NoteUpdate, PaginatedTransactions,
     TransactionCreate, TransactionRead, TransactionUpdate, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
@@ -58,7 +60,89 @@ def _like_contains(term: str):
     as literal characters. Without this, searching "50%" matched every row and
     "_" matched any single character — a silent wrong-results bug."""
     escaped = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
-    return Transaction.description_raw.ilike(f"%{escaped}%", escape="\\")
+    pattern = f"%{escaped}%"
+    return or_(
+        Transaction.description_raw.ilike(pattern, escape="\\"),
+        Transaction.merchant_clean.ilike(pattern, escape="\\"),
+        Transaction.notes.ilike(pattern, escape="\\"),
+    )
+
+
+def _as_uuid(value):
+    return value if isinstance(value, UUID) else None
+
+
+def _as_str(value):
+    return value if isinstance(value, str) and value else None
+
+
+def _as_decimal(value):
+    return value if isinstance(value, Decimal) else None
+
+
+def _as_date(value):
+    return value if isinstance(value, date) else None
+
+
+def _apply_ledger_filters(
+    query,
+    *,
+    person_id,
+    txn_id=None,
+    account_id=None,
+    from_date=None,
+    to_date=None,
+    search=None,
+    categories=None,
+    tag_id=None,
+    needs_review=False,
+    txn_type=None,
+    amount_min=None,
+    amount_max=None,
+    merchant=None,
+):
+    query = query.where(Transaction.person_id == person_id).where(~_HIDE_CC_PAYMENT_ACK)
+    txn_id = _as_uuid(txn_id)
+    account_id = _as_uuid(account_id)
+    tag_id = _as_uuid(tag_id)
+    from_date = _as_date(from_date)
+    to_date = _as_date(to_date)
+    search = _as_str(search)
+    merchant = _as_str(merchant)
+    txn_type = _as_str(txn_type)
+    amount_min = _as_decimal(amount_min)
+    amount_max = _as_decimal(amount_max)
+    if txn_id:
+        query = query.where(Transaction.id == txn_id)
+    if account_id:
+        query = query.where(Transaction.account_id == account_id)
+    if from_date:
+        query = query.where(Transaction.txn_date >= from_date)
+    if to_date:
+        query = query.where(Transaction.txn_date <= to_date)
+    if search:
+        query = query.where(_like_contains(search))
+    if isinstance(categories, (list, tuple)) and categories:
+        query = query.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
+    if tag_id:
+        from api.models.planning import TransactionTag
+        query = query.where(
+            Transaction.id.in_(
+                select(TransactionTag.transaction_id).where(TransactionTag.tag_id == tag_id)
+            )
+        )
+    if needs_review is True:
+        query = query.where(_NEEDS_REVIEW)
+    if txn_type:
+        query = query.where(Transaction.txn_type == txn_type)
+    if amount_min is not None:
+        query = query.where(func.abs(Transaction.amount) >= amount_min)
+    if amount_max is not None:
+        query = query.where(func.abs(Transaction.amount) <= amount_max)
+    if merchant:
+        escaped = merchant.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        query = query.where(Transaction.merchant_clean.ilike(f"%{escaped}%", escape="\\"))
+    return query
 
 # Labels update_nature writes into user_category — tracked so clearing the nature
 # can remove the label it added without clobbering a real user-chosen category.
@@ -121,38 +205,32 @@ async def get_transactions(
     categories: list[str] | None = Query(default=None),
     tag_id: UUID | None = Query(default=None),
     needs_review: bool = Query(default=False),
+    txn_type: str | None = Query(default=None),
+    amount_min: Decimal | None = Query(default=None),
+    amount_max: Decimal | None = Query(default=None),
+    merchant: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
 ):
     # Ledger view — show all transaction types. txn_type exclusions apply only in
     # spend analytics (/spend/* endpoints), not here. The one exception is the
     # cc_payment "received" acknowledgment leg — see _HIDE_CC_PAYMENT_ACK.
-    base = (
-        select(Transaction)
-        .where(Transaction.person_id == person_id)
-        .where(~_HIDE_CC_PAYMENT_ACK)
+    base = _apply_ledger_filters(
+        select(Transaction),
+        person_id=person_id,
+        txn_id=txn_id,
+        account_id=account_id,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+        categories=categories,
+        tag_id=tag_id,
+        needs_review=needs_review,
+        txn_type=txn_type,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        merchant=merchant,
     )
-    if isinstance(txn_id, UUID):
-        base = base.where(Transaction.id == txn_id)
-    if account_id:
-        base = base.where(Transaction.account_id == account_id)
-    if from_date:
-        base = base.where(Transaction.txn_date >= from_date)
-    if to_date:
-        base = base.where(Transaction.txn_date <= to_date)
-    if search:
-        base = base.where(_like_contains(search))
-    if categories:
-        base = base.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
-    if tag_id:
-        from api.models.planning import TransactionTag
-        base = base.where(
-            Transaction.id.in_(
-                select(TransactionTag.transaction_id).where(TransactionTag.tag_id == tag_id)
-            )
-        )
-    if needs_review:
-        base = base.where(_NEEDS_REVIEW)
 
     count_result = await db.execute(select(func.count()).select_from(base.subquery()))
     total = count_result.scalar_one()
@@ -232,32 +310,35 @@ async def export_csv(
     to_date: date | None = Query(default=None),
     search: str | None = Query(default=None),
     categories: list[str] | None = Query(default=None),
+    tag_id: UUID | None = Query(default=None),
     needs_review: bool = Query(default=False),
+    txn_type: str | None = Query(default=None),
+    amount_min: Decimal | None = Query(default=None),
+    amount_max: Decimal | None = Query(default=None),
+    merchant: str | None = Query(default=None),
 ):
     """Download all matching transactions as a CSV file — must match the same
     filters as GET /transactions (the ledger view) so an export never disagrees
     with what the user is looking at (e.g. a cc_payment "received" ack row
     reappearing as if money arrived twice)."""
-    q = (
-        select(Transaction, Holding.nickname.label("account_name"))
-        .join(Holding, Holding.id == Transaction.account_id)
-        .where(Transaction.person_id == person_id)
-        .where(~_HIDE_CC_PAYMENT_ACK)
+    q = _apply_ledger_filters(
+        select(Transaction, Holding.nickname.label("account_name")).join(
+            Holding, Holding.id == Transaction.account_id
+        ),
+        person_id=person_id,
+        txn_id=txn_id,
+        account_id=account_id,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+        categories=categories if isinstance(categories, (list, tuple)) else None,
+        tag_id=tag_id,
+        needs_review=needs_review,
+        txn_type=txn_type,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        merchant=merchant,
     )
-    if isinstance(txn_id, UUID):
-        q = q.where(Transaction.id == txn_id)
-    if account_id:
-        q = q.where(Transaction.account_id == account_id)
-    if from_date:
-        q = q.where(Transaction.txn_date >= from_date)
-    if to_date:
-        q = q.where(Transaction.txn_date <= to_date)
-    if search:
-        q = q.where(_like_contains(search))
-    if isinstance(categories, (list, tuple)) and categories:
-        q = q.where(func.coalesce(Transaction.user_category, Transaction.category).in_(categories))
-    if needs_review:
-        q = q.where(_NEEDS_REVIEW)
     q = q.order_by(Transaction.txn_date.desc())
 
     async def csv_rows():
@@ -296,6 +377,161 @@ async def export_csv(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/bulk")
+async def bulk_update_transactions(body: BulkUpdateRequest, db: DB, person_id: PersonID):
+    result = await db.execute(
+        select(Transaction).where(Transaction.person_id == person_id, Transaction.id.in_(body.ids))
+    )
+    rows = list(result.scalars())
+    if len(rows) != len(set(body.ids)):
+        raise HTTPException(status_code=404, detail="One or more transactions were not found")
+    from api.models.planning import Tag, TransactionTag
+    valid_tags = []
+    if body.tag_ids:
+        valid_tags = list((
+            await db.execute(select(Tag).where(Tag.person_id == person_id, Tag.id.in_(body.tag_ids)))
+        ).scalars())
+    for txn in rows:
+        if body.user_category is not None:
+            txn.user_category = body.user_category
+            txn.needs_review = False
+            txn.nature = None
+            txn.counterparty_id = None
+            txn.txn_type = resolve_txn_type(body.user_category, txn.txn_type)
+        if body.notes is not None:
+            txn.notes = body.notes
+        if body.merchant is not None:
+            txn.merchant_clean = body.merchant
+        if body.tag_ids is not None:
+            await db.execute(sa_delete(TransactionTag).where(TransactionTag.transaction_id == txn.id))
+            for tag in valid_tags:
+                db.add(TransactionTag(transaction_id=txn.id, tag_id=tag.id))
+    await db.commit()
+    return {"updated": len(rows)}
+
+
+@router.post("/bulk-delete")
+async def bulk_delete_transactions(body: BulkDeleteRequest, db: DB, person_id: PersonID):
+    result = await db.execute(
+        select(Transaction).where(Transaction.person_id == person_id, Transaction.id.in_(body.ids))
+    )
+    rows = list(result.scalars())
+    if len(rows) != len(set(body.ids)):
+        raise HTTPException(status_code=404, detail="One or more transactions were not found")
+    if any(txn.source != "manual" for txn in rows):
+        raise HTTPException(status_code=400, detail="Only manually added transactions can be deleted")
+    deleted = 0
+    seen: set[UUID] = set()
+    for txn in rows:
+        if txn.id in seen:
+            continue
+        outcome = await delete_manual_transaction(txn.id, db, person_id)
+        deleted += int(outcome.get("deleted", 1))
+        seen.add(txn.id)
+    return {"deleted": deleted}
+
+
+def _already_paired(txn: Transaction) -> bool:
+    return bool(txn.transfer_pair_id) or _is_paired_transfer(txn)
+
+
+@router.post("/link-transfer", response_model=TransactionRead)
+async def link_transfer(body: LinkTransferRequest, db: DB, person_id: PersonID):
+    if body.txn_id == body.counter_txn_id:
+        raise HTTPException(status_code=422, detail="Choose two different transactions")
+    result = await db.execute(
+        select(Transaction).where(
+            Transaction.person_id == person_id,
+            Transaction.id.in_([body.txn_id, body.counter_txn_id]),
+        )
+    )
+    rows = {txn.id: txn for txn in result.scalars()}
+    left = rows.get(body.txn_id)
+    right = rows.get(body.counter_txn_id)
+    if left is None or right is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if _already_paired(left) or _already_paired(right):
+        raise HTTPException(status_code=422, detail="One of these transactions is already linked")
+    if left.account_id == right.account_id:
+        raise HTTPException(status_code=422, detail="Transfer legs must belong to different accounts")
+    if left.amount == 0 or right.amount == 0 or (left.amount > 0) == (right.amount > 0):
+        raise HTTPException(status_code=422, detail="Transfer legs must have opposite directions")
+    if abs(left.amount) != abs(right.amount):
+        raise HTTPException(status_code=422, detail="Transfer legs must have the same amount")
+    pair_id = uuid.uuid4()
+    for txn in (left, right):
+        txn.txn_type = TxnType.transfer
+        txn.user_category = _TRANSFER_CATEGORY
+        txn.transfer_pair_id = pair_id
+        txn.needs_review = False
+    await db.commit()
+    await db.refresh(left)
+    return left
+
+
+@router.post("/unlink-transfer", response_model=TransactionRead)
+async def unlink_transfer(body: UnlinkTransferRequest, db: DB, person_id: PersonID):
+    result = await db.execute(
+        select(Transaction).where(Transaction.id == body.txn_id, Transaction.person_id == person_id)
+    )
+    txn = result.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if txn.transfer_pair_id is None:
+        raise HTTPException(status_code=422, detail="This transaction is not a linked transfer")
+    pair_id = txn.transfer_pair_id
+    legs = list((
+        await db.execute(
+            select(Transaction).where(
+                Transaction.person_id == person_id,
+                Transaction.transfer_pair_id == pair_id,
+            )
+        )
+    ).scalars())
+    for leg in legs:
+        leg.transfer_pair_id = None
+        if leg.user_category == _TRANSFER_CATEGORY:
+            leg.user_category = None
+        leg.txn_type = resolve_txn_type(leg.user_category or leg.category, TxnType.standard)
+        leg.needs_review = True
+    await db.commit()
+    await db.refresh(txn)
+    return txn
+
+
+@router.get("/{txn_id}/transfer-candidates", response_model=list[TransactionRead])
+async def transfer_candidates(txn_id: UUID, db: DB, person_id: PersonID):
+    result = await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )
+    txn = result.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    if _already_paired(txn) or txn.amount == 0:
+        return []
+    window_start = date.fromordinal(txn.txn_date.toordinal() - 7)
+    window_end = date.fromordinal(txn.txn_date.toordinal() + 7)
+    opposite_positive = txn.amount < 0
+    candidates = (
+        await db.execute(
+            select(Transaction)
+            .where(
+                Transaction.person_id == person_id,
+                Transaction.id != txn.id,
+                Transaction.account_id != txn.account_id,
+                Transaction.transfer_pair_id.is_(None),
+                Transaction.txn_date >= window_start,
+                Transaction.txn_date <= window_end,
+                func.abs(Transaction.amount) == abs(txn.amount),
+                Transaction.amount > 0 if opposite_positive else Transaction.amount < 0,
+            )
+            .order_by(Transaction.txn_date.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+    return [row for row in candidates if not _is_paired_transfer(row)]
 
 
 @router.patch("/{txn_id}/category", response_model=TransactionRead)

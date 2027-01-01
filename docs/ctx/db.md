@@ -26,6 +26,20 @@
 | `user_category` | Sacred — set by user, never auto-overwrite |
 | `txn_time` | Time-of-day, when known — sms/email carry one, statements never do (date-only). Set once at insert via `matcher.Candidate.txn_time`, never overwritten by a later statement merge. Used as a sort tiebreak alongside `txn_date` |
 | `notes` | Freeform user-editable note ("why was this payment made") — `PATCH /transactions/{id}/notes` |
+| `merchant_clean` | Display merchant; ledger `merchant` filter and search match this field |
+
+## Transaction catalog / import (migration 0040)
+- `user_categories` — person-owned custom category names (`GET/POST/PATCH/DELETE /v1/categories/custom`).
+- `category_rules.amount_min` / `amount_max` / `amount_exact` — optional absolute-amount bounds.
+- `GET /v1/transactions` also filters by `txn_type`, `amount_min`, `amount_max`, `merchant`, `tag_id`.
+- `POST /v1/transactions/bulk`, `/bulk-delete`, `/link-transfer`, `/unlink-transfer`.
+- `GET /v1/transactions/{id}/transfer-candidates`.
+- `GET/POST/PATCH/DELETE /v1/merchants`.
+- `POST /v1/imports/preview|parse|commit` — generic CSV import with review-before-commit.
+
+## Transfer pairing / merchant scope (migration 0041)
+- `transactions.transfer_pair_id` — links two existing rows without overwriting `txn_ref`.
+- `merchants.person_id` — NULL remains the shared catalog; user-created merchants are private.
 | `nature` | "Not my money" classification (`lending`/`reimbursement`/`custody`/`borrowing`/`pass_through`). NULL = ordinary income/expense. Non-null rows are excluded from spend/income AND adjusted out of net worth. Set via `PATCH /transactions/{id}/nature` |
 | `counterparty_id` | FK → `counterparties.id` (NULL = unnamed). Names live once in `counterparties`; balances are derived by SUM over that person's transactions — see `api/services/counterparty.py` |
 

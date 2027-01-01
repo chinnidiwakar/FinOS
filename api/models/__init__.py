@@ -22,7 +22,7 @@ from api.models.mcp_oauth import McpOAuthClient, McpOAuthGrant
 from api.models.persons import Person
 from api.models.recurring import RecurringSeries
 from api.models.sms_sender_rules import SmsSenderRule
-from api.models.transactions import CategoryRule, Merchant, Transaction, TransactionSplit, TxnType
+from api.models.transactions import CategoryRule, Merchant, Transaction, TransactionSplit, TxnType, UserCategory
 
 __all__ = [
     "AppSetting",
@@ -63,6 +63,7 @@ __all__ = [
     "TransactionSplit",
     "TransactionTag",
     "TxnType",
+    "UserCategory",
     "UserMfa",
     "WebPushSubscription",
 ]
