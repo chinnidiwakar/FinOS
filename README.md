@@ -383,6 +383,7 @@ Recent additive migrations (run `alembic upgrade head` after pulling):
 - `0044` — `rejected_transfer_pairs` memory for transfer auto-matching
 - `0045` — `statement_documents` (Statement Vault) and `csv_import_profiles`
 - `0046` — bill occurrence fields, `rejected_bill_payments`, `paycheck_schedules`, `calendar_feeds`
+- `0047` — `portfolio_targets` for allocation drift/rebalance
 
 Optional `.env` variables for Web Push notifications:
 ```env

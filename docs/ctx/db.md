@@ -68,6 +68,11 @@
 - `calendar_feeds` — tokenised ICS feeds (`/v1/calendar/feed` create/rotate/revoke; public `/v1/calendar/bills.ics?token=…`).
 - New bill routes: `/v1/bills/calendar?from&to`, `/{id}/payment-candidates`, `/{id}/confirm-payment`, `/{id}/reject-payment`, `/{id}/price-history`.
 
+## Portfolio analytics (migration 0047)
+- `portfolio_targets` — per-person allocation targets (`bucket` in equity/debt/gold/crypto/cash/other, `target_pct` summing to 100%), unique per person+bucket.
+- `/v1/investments/analytics/*`: `performance` (snapshot-based TWR, volatility/Sharpe/Sortino/max-drawdown, XIRR only for gold lots + NPS reported), `xray` (concentration/currency/asset-class/liquidity/emergency-fund/coverage checks), `allocation` (drift + rebalance plan), `PUT targets`.
+- Valuation-first: cost-basis lots/FIFO/realized gains, benchmarks and income-by-security are deferred until trade/lot ingestion exists.
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);
