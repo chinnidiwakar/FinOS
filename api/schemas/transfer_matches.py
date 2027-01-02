@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TransferLeg(BaseModel):
@@ -11,6 +11,7 @@ class TransferLeg(BaseModel):
     amount: Decimal
     description_raw: str
     merchant_clean: str | None = None
+    fee_amount: Decimal | None = None
     account_id: UUID
     account_label: str
     txn_type: str
@@ -32,6 +33,7 @@ class ConfirmTransferMatchRequest(BaseModel):
     debit_id: UUID
     credit_id: UUID
     kind: str | None = None
+    fee_amount: Decimal | None = Field(default=None, ge=0)
 
 
 class ConfirmTransferMatchResponse(BaseModel):

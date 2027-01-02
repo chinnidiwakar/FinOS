@@ -2,7 +2,7 @@ import csv
 import hashlib
 import io
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -21,6 +21,7 @@ from api.schemas.transactions import (
     BulkDeleteRequest, BulkUpdateRequest, CategoryUpdate, LinkTransferRequest,
     UnlinkTransferRequest,
     NatureUpdate, NoteUpdate, PaginatedTransactions, TagBrief,
+    ReconciledUpdate, RecurringLinkRequest,
     TransactionCreate, TransactionRead, TransactionUpdate, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
@@ -101,6 +102,14 @@ def _as_uuid(value):
     return value if isinstance(value, UUID) else None
 
 
+def _lock_fields(txn: Transaction, *fields: str) -> None:
+    locked = list(txn.locked_fields or [])
+    for f in fields:
+        if f and f not in locked:
+            locked.append(f)
+    txn.locked_fields = locked
+
+
 def _as_str(value):
     return value if isinstance(value, str) and value else None
 
@@ -129,6 +138,7 @@ def _apply_ledger_filters(
     amount_min=None,
     amount_max=None,
     merchant=None,
+    reconciled=None,
 ):
     query = query.where(Transaction.person_id == person_id).where(~_HIDE_CC_PAYMENT_ACK)
     txn_id = _as_uuid(txn_id)
@@ -171,6 +181,10 @@ def _apply_ledger_filters(
     if merchant:
         escaped = merchant.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
         query = query.where(Transaction.merchant_clean.ilike(f"%{escaped}%", escape="\\"))
+    if reconciled is True:
+        query = query.where(Transaction.reconciled_at.isnot(None))
+    elif reconciled is False:
+        query = query.where(Transaction.reconciled_at.is_(None))
     return query
 
 # Labels update_nature writes into user_category — tracked so clearing the nature
@@ -238,6 +252,7 @@ async def get_transactions(
     amount_min: Decimal | None = Query(default=None),
     amount_max: Decimal | None = Query(default=None),
     merchant: str | None = Query(default=None),
+    reconciled: bool | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
 ):
@@ -259,6 +274,7 @@ async def get_transactions(
         amount_min=amount_min,
         amount_max=amount_max,
         merchant=merchant,
+        reconciled=reconciled,
     )
 
     count_result = await db.execute(select(func.count()).select_from(base.subquery()))
@@ -280,6 +296,150 @@ async def get_transactions(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/name-suggestions")
+async def name_suggestions(
+    db: DB,
+    person_id: PersonID,
+    q: str = Query(default="", max_length=80),
+    account_id: UUID | None = Query(default=None),
+):
+    """Merchant/name autocomplete from the catalog + historical clean merchants."""
+    from api.models.transactions import Merchant
+    needle = q.strip()
+    suggestions: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str | None) -> None:
+        if not value:
+            return
+        v = value.strip()
+        if not v:
+            return
+        key = v.lower()
+        if key in seen:
+            return
+        if needle and needle.lower() not in key:
+            return
+        seen.add(key)
+        suggestions.append(v)
+
+    if needle:
+        merchants = (await db.execute(select(Merchant))).scalars().all()
+        for m in merchants:
+            add(m.canonical_name)
+            for alias in (m.aliases or []):
+                add(alias)
+        txn_q = select(Transaction.merchant_clean).where(
+            Transaction.person_id == person_id,
+            Transaction.merchant_clean.isnot(None),
+        )
+        if account_id is not None:
+            txn_q = txn_q.where(Transaction.account_id == account_id)
+        esc = needle.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        txn_q = txn_q.where(Transaction.merchant_clean.ilike(f"%{esc}%", escape="\\")).distinct().limit(40)
+        for (mc,) in (await db.execute(txn_q)).all():
+            add(mc)
+        suggestions.sort(key=lambda s: (not s.lower().startswith(needle.lower()), len(s), s.lower()))
+        return suggestions[:10]
+
+    # Empty query — return recent distinct clean merchants for this account/person.
+    txn_q = select(Transaction.merchant_clean).where(
+        Transaction.person_id == person_id,
+        Transaction.merchant_clean.isnot(None),
+    )
+    if account_id is not None:
+        txn_q = txn_q.where(Transaction.account_id == account_id)
+    txn_q = txn_q.order_by(Transaction.txn_date.desc()).limit(40)
+    for (mc,) in (await db.execute(txn_q)).all():
+        add(mc)
+    return suggestions[:10]
+
+
+@router.post("/{txn_id}/recurring", response_model=TransactionRead)
+async def mark_transaction_recurring(
+    txn_id: UUID, body: RecurringLinkRequest, db: DB, person_id: PersonID
+):
+    """Manually mark a transaction as recurring (creates/links its RecurringSeries)."""
+    from api.models.recurring import RecurringSeries
+    from api.repos.recurring import upsert_series
+    from api.services.recurring import series_key
+
+    txn = (await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )).scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    sk = series_key(txn.description_raw, txn.merchant_clean)
+    if sk is None:
+        label = (txn.merchant_clean or txn.description_raw or "Manual recurring").strip()[:60]
+        kind, key, label = "OTHER", label.lower(), label
+    else:
+        kind, key, label = sk
+    direction = "income" if txn.amount > 0 else "expense"
+    existing = (await db.execute(
+        select(RecurringSeries).where(
+            RecurringSeries.person_id == person_id,
+            RecurringSeries.direction == direction,
+            RecurringSeries.merchant_key == key,
+        )
+    )).scalar_one_or_none()
+    gap_days = {"monthly": 30, "quarterly": 91, "annual": 365}.get(body.cadence)
+    next_expected = txn.txn_date + timedelta(days=gap_days) if gap_days else None
+    if existing is None:
+        series = await upsert_series(
+            db,
+            person_id=person_id,
+            merchant_key=key,
+            merchant_label=label,
+            direction=direction,
+            kind=kind,
+            cadence=body.cadence,
+            confidence="high",
+            status="confirmed",
+            typical_amount=abs(Decimal(txn.amount)),
+            amount_varies=False,
+            occurrences=1,
+            months_seen=1,
+            median_gap_days=gap_days,
+            first_seen=txn.txn_date,
+            last_seen=txn.txn_date,
+            next_expected=next_expected,
+        )
+    else:
+        series = existing
+    txn.recurring_series_id = series.id
+    _lock_fields(txn, "recurring_series_id")
+    await db.commit()
+    await db.refresh(txn)
+    return await _txn_read(db, txn)
+
+
+@router.delete("/{txn_id}/recurring", response_model=TransactionRead)
+async def unmark_transaction_recurring(txn_id: UUID, db: DB, person_id: PersonID):
+    txn = (await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )).scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    txn.recurring_series_id = None
+    await db.commit()
+    await db.refresh(txn)
+    return await _txn_read(db, txn)
+
+
+@router.patch("/{txn_id}/reconciled", response_model=TransactionRead)
+async def update_reconciled(txn_id: UUID, body: ReconciledUpdate, db: DB, person_id: PersonID):
+    txn = (await db.execute(
+        select(Transaction).where(Transaction.id == txn_id, Transaction.person_id == person_id)
+    )).scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    txn.reconciled_at = datetime.now(timezone.utc) if body.reconciled else None
+    await db.commit()
+    await db.refresh(txn)
+    return await _txn_read(db, txn)
 
 
 # ── Duplicate Merge Review Queue ──────────────────────────────────────────────
@@ -347,6 +507,7 @@ async def export_csv(
     amount_min: Decimal | None = Query(default=None),
     amount_max: Decimal | None = Query(default=None),
     merchant: str | None = Query(default=None),
+    reconciled: bool | None = Query(default=None),
 ):
     """Download all matching transactions as a CSV file — must match the same
     filters as GET /transactions (the ledger view) so an export never disagrees
@@ -369,6 +530,7 @@ async def export_csv(
         amount_min=amount_min,
         amount_max=amount_max,
         merchant=merchant,
+        reconciled=reconciled,
     )
     q = q.order_by(Transaction.txn_date.desc())
 
@@ -382,9 +544,23 @@ async def export_csv(
                 writer.writerow([
                     "Date", "Account", "Description", "Category", "User Category",
                     "Amount", "Type", "Reference Hash",
+                    "Notes", "Tags", "Nature", "FX Currency", "FX Amount",
+                    "FX INR Amount", "Fee Amount", "Reconciled",
                 ])
                 yield buf.getvalue()
                 async for batch in result.partitions(500):
+                    txn_ids = [txn.id for txn, _ in batch]
+                    tags_by_txn: dict = {}
+                    if txn_ids:
+                        from api.models.planning import Tag, TransactionTag
+                        tag_rows = (await session.execute(
+                            select(TransactionTag.transaction_id, Tag.name)
+                            .join(Tag, Tag.id == TransactionTag.tag_id)
+                            .where(TransactionTag.transaction_id.in_(txn_ids))
+                            .order_by(Tag.name.asc())
+                        )).all()
+                        for tid, tname in tag_rows:
+                            tags_by_txn.setdefault(tid, []).append(tname)
                     for txn, account_name in batch:
                         buf.seek(0)
                         buf.truncate(0)
@@ -397,6 +573,14 @@ async def export_csv(
                             txn.amount,
                             txn.txn_type.value,
                             txn.source_row_hash[:12],
+                            _csv_cell(txn.notes or ""),
+                            _csv_cell(",".join(tags_by_txn.get(txn.id, []))),
+                            _csv_cell(txn.nature or ""),
+                            _csv_cell(txn.fx_currency or ""),
+                            txn.fx_amount if txn.fx_amount is not None else "",
+                            txn.fx_inr_amount if txn.fx_inr_amount is not None else "",
+                            txn.fee_amount if txn.fee_amount is not None else "",
+                            "yes" if txn.reconciled_at else "",
                         ])
                         yield buf.getvalue()
             finally:
@@ -424,6 +608,9 @@ async def bulk_update_transactions(body: BulkUpdateRequest, db: DB, person_id: P
         valid_tags = list((
             await db.execute(select(Tag).where(Tag.person_id == person_id, Tag.id.in_(body.tag_ids)))
         ).scalars())
+    now = datetime.now(timezone.utc)
+    fields_set = body.model_fields_set
+    tag_ids = body.tag_ids
     for txn in rows:
         if body.user_category is not None:
             txn.user_category = body.user_category
@@ -431,17 +618,37 @@ async def bulk_update_transactions(body: BulkUpdateRequest, db: DB, person_id: P
             txn.nature = None
             txn.counterparty_id = None
             txn.txn_type = resolve_txn_type(body.user_category, txn.txn_type)
-        if body.notes is not None:
+            _lock_fields(txn, "user_category")
+        if "notes" in fields_set and (body.notes is None or body.notes is not None):
             txn.notes = body.notes
-        if body.merchant is not None:
-            label = body.merchant.strip()
+            _lock_fields(txn, "notes")
+        if "merchant" in fields_set:
+            label = (body.merchant or "").strip()
             txn.merchant_clean = label or None
             txn.merchant_id = None
-        if body.tag_ids is not None:
-            await db.execute(sa_delete(TransactionTag).where(TransactionTag.transaction_id == txn.id))
-            for tag in valid_tags:
-                db.add(TransactionTag(transaction_id=txn.id, tag_id=tag.id))
-    if body.merchant and body.merchant.strip():
+            _lock_fields(txn, "merchant_clean")
+        if body.reconciled is not None:
+            txn.reconciled_at = now if body.reconciled else None
+        if tag_ids is not None:
+            if body.tag_op == "replace":
+                await db.execute(sa_delete(TransactionTag).where(TransactionTag.transaction_id == txn.id))
+                for tag in valid_tags:
+                    db.add(TransactionTag(transaction_id=txn.id, tag_id=tag.id))
+            elif body.tag_op == "add":
+                existing = set((await db.execute(
+                    select(TransactionTag.tag_id).where(TransactionTag.transaction_id == txn.id)
+                )).scalars().all())
+                for tag in valid_tags:
+                    if tag.id not in existing:
+                        db.add(TransactionTag(transaction_id=txn.id, tag_id=tag.id))
+            elif body.tag_op == "remove":
+                await db.execute(
+                    sa_delete(TransactionTag).where(
+                        TransactionTag.transaction_id == txn.id,
+                        TransactionTag.tag_id.in_([t.id for t in valid_tags]),
+                    )
+                )
+    if body.merchant is not None and body.merchant.strip():
         await match_new_transactions(db, person_id, rows, use_description=False)
     await db.commit()
     return {"updated": len(rows)}
@@ -561,6 +768,7 @@ async def update_category(txn_id: UUID, body: CategoryUpdate, db: DB, person_id:
         raise HTTPException(status_code=404, detail="Transaction not found")
     txn.user_category = body.user_category
     txn.needs_review = False  # user has confirmed — clear the flag
+    _lock_fields(txn, "user_category")
     # Assigning a real category means "this is my money" — drop any "not my money"
     # tagging so the row counts as spend/income again (mirrors the UI picker).
     txn.nature = None
@@ -627,6 +835,7 @@ async def update_nature(txn_id: UUID, body: NatureUpdate, db: DB, person_id: Per
         if not (txn.user_category or txn.category):
             txn.user_category = NATURE_CATEGORY_LABELS[MoneyNature(body.nature)]
 
+    _lock_fields(txn, "nature", "counterparty_id")
     await db.commit()
     await db.refresh(txn)
     return await _txn_read(db, txn)
@@ -641,6 +850,7 @@ async def update_notes(txn_id: UUID, body: NoteUpdate, db: DB, person_id: Person
     if txn is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
     txn.notes = body.notes
+    _lock_fields(txn, "notes")
     await db.commit()
     await db.refresh(txn)
     return await _txn_read(db, txn)
@@ -726,6 +936,11 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         is_pending=False,
         observation_count=1,
         needs_review=False,
+        fx_currency=body.fx_currency.upper() if body.fx_currency else None,
+        fx_amount=body.fx_amount,
+        fx_inr_amount=body.fx_inr_amount or (body.amount if body.fx_currency else None),
+        fx_rate=body.fx_rate,
+        fee_amount=body.fee_amount if (signed < 0 or counter_holding is None) else None,
     )
     db.add(txn)
     created = [txn]
@@ -748,6 +963,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
             is_pending=False,
             observation_count=1,
             needs_review=False,
+            fee_amount=body.fee_amount if signed > 0 else None,
         )
         db.add(counter_txn)
         created.append(counter_txn)
@@ -869,6 +1085,25 @@ async def update_manual_transaction(
         txn.user_category = body.category
     if "notes" in body.model_fields_set:
         txn.notes = body.notes
+    for fx_field in ("fx_currency", "fx_amount", "fx_inr_amount", "fx_rate", "fee_amount"):
+        if fx_field in body.model_fields_set:
+            val = getattr(body, fx_field)
+            if fx_field == "fx_currency" and val:
+                val = val.upper()
+            setattr(txn, fx_field, val)
+
+    lock_map = {
+        "description": "description_raw", "merchant": "merchant_clean",
+        "category": "user_category", "amount": "amount", "direction": "amount",
+        "txn_date": "txn_date", "notes": "notes", "txn_type": "txn_type",
+        "account_id": "account_id", "fx_currency": "fx_currency",
+        "fx_amount": "fx_amount", "fx_inr_amount": "fx_inr_amount",
+        "fx_rate": "fx_rate", "fee_amount": "fee_amount",
+    }
+    for source_field, locked_name in lock_map.items():
+        if source_field in body.model_fields_set:
+            for leg in legs:
+                _lock_fields(leg, locked_name)
 
     if paired:
         txn.txn_type = TxnType.transfer

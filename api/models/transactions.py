@@ -140,6 +140,17 @@ class Transaction(Base):
     observation_count: Mapped[int] = mapped_column(nullable=False, default=1)
     # set True by LLM when it wasn't confident; cleared when user sets user_category
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # v2 transaction extras (migration 0051)
+    recurring_series_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recurring_series.id", ondelete="SET NULL")
+    )
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fx_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))
+    fee_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
+    # Fields a user has edited by hand; matcher merges must never overwrite them.
+    locked_fields: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

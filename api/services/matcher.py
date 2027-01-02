@@ -402,6 +402,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
     if match is not None:
         incoming_rank = _authority(c.source)
         existing_rank = _authority(match.source)
+        locked = set(match.locked_fields or [])
 
         # Fill missing gaps from either source regardless of authority rank
         if match.txn_time is None and c.txn_time is not None:
@@ -411,12 +412,16 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             or (_ref_match(c_ref, match.txn_ref) and len(c_ref) > len(match.txn_ref))
         ):
             match.txn_ref = c_ref
-        if c.merchant_clean and (
+        if "merchant_clean" not in locked and c.merchant_clean and (
             not match.merchant_clean
             or ("@" in match.merchant_clean and "@" not in c.merchant_clean)
         ):
             match.merchant_clean = c.merchant_clean
-        if match.txn_type == TxnType.standard and c.txn_type != TxnType.standard:
+        if (
+            "txn_type" not in locked
+            and match.txn_type == TxnType.standard
+            and c.txn_type != TxnType.standard
+        ):
             match.txn_type = c.txn_type
         # Forex metadata: keep whichever side knows the foreign value, and record
         # the settled INR once a row carrying a real amount merges in.
@@ -429,28 +434,33 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
         if incoming_rank > existing_rank:
             # Incoming is more authoritative (e.g. statement upgrading an SMS/email row,
             # or email upgrading a provisional SMS row).
-            # Authoritative amount/date/description win; preserve user_category (sacred).
-            existing_fx_tag = _extract_forex_tag(match.description_raw)
-            incoming_fx_tag = _extract_forex_tag(c.description_raw)
-            new_desc = c.description_raw
-            if existing_fx_tag and not incoming_fx_tag:
-                new_desc = f"[{existing_fx_tag}] {c.description_raw}"
+            # Authoritative amount/date/description win UNLESS the user has edited
+            # and locked that field; user_category is always sacred.
+            if "description_raw" not in locked:
+                existing_fx_tag = _extract_forex_tag(match.description_raw)
+                incoming_fx_tag = _extract_forex_tag(c.description_raw)
+                new_desc = c.description_raw
+                if existing_fx_tag and not incoming_fx_tag:
+                    new_desc = f"[{existing_fx_tag}] {c.description_raw}"
 
-            # The losing source's wording (card, balance, timestamp) is the only
-            # place some details ever appear, so keep it appended rather than
-            # discarding it. Skipped when one text already contains the other.
-            loser_desc = match.description_raw
-            if (
-                loser_desc
-                and loser_desc not in new_desc
-                and new_desc not in loser_desc
-            ):
-                new_desc = f"{new_desc}\n{loser_desc}"
+                # The losing source's wording (card, balance, timestamp) is the only
+                # place some details ever appear, so keep it appended rather than
+                # discarding it. Skipped when one text already contains the other.
+                loser_desc = match.description_raw
+                if (
+                    loser_desc
+                    and loser_desc not in new_desc
+                    and new_desc not in loser_desc
+                ):
+                    new_desc = f"{new_desc}\n{loser_desc}"
+                match.description_raw = new_desc
 
-            match.amount          = c.amount
-            match.txn_date        = c.txn_date
-            match.description_raw = new_desc
-            match.source          = c.source
+            if "amount" not in locked:
+                match.amount = c.amount
+            if "txn_date" not in locked:
+                match.txn_date = c.txn_date
+            if "source" not in locked:
+                match.source = c.source
             # A forex alert carries amount=0 until the statement settles the INR
             # value; it must not be presented as a confirmed row meanwhile.
             if c.amount == Decimal("0.00"):
@@ -464,7 +474,7 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             # re-upload of the same statement is a no-op. Only when no other row
             # holds it, otherwise the UNIQUE constraint would raise.
             new_hash = compute_source_row_hash(
-                c.account_id, c.txn_date, c.amount, c.description_raw, c.balance
+                c.account_id, match.txn_date, match.amount, match.description_raw, c.balance
             )
             taken = await session.scalar(
                 select(Transaction.id).where(
@@ -479,7 +489,11 @@ async def match_or_insert(session: AsyncSession, c: Candidate) -> tuple[UUID, st
             # Incoming is same-or-less authoritative (e.g. SMS/email after statement).
             # Preserve any forex tag onto the statement row if it didn't have one yet.
             incoming_fx_tag = _extract_forex_tag(c.description_raw)
-            if incoming_fx_tag and not _extract_forex_tag(match.description_raw):
+            if (
+                "description_raw" not in locked
+                and incoming_fx_tag
+                and not _extract_forex_tag(match.description_raw)
+            ):
                 match.description_raw = f"[{incoming_fx_tag}] {match.description_raw}"
             match.observation_count += 1
             return match.id, "duplicate"

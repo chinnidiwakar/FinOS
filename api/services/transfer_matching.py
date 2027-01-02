@@ -112,6 +112,7 @@ def _leg(txn: Transaction, accounts: dict[UUID, Holding]) -> TransferLeg:
         amount=txn.amount,
         description_raw=txn.description_raw,
         merchant_clean=txn.merchant_clean,
+        fee_amount=txn.fee_amount,
         account_id=txn.account_id,
         account_label=account_label(accounts.get(txn.account_id)),
         txn_type=txn_type,
@@ -310,6 +311,7 @@ async def apply_transfer_pair(
     *,
     kind: str = "funds_movement",
     allow_tolerance: bool = False,
+    fee_amount: Decimal | None = None,
 ) -> tuple[Transaction, Transaction, UUID]:
     if txn_id == counter_txn_id:
         raise TransferMatchError(422, "Choose two different transactions")
@@ -332,7 +334,10 @@ async def apply_transfer_pair(
         raise TransferMatchError(422, "Transfer legs must have opposite directions")
     diff = abs(abs(left.amount) - abs(right.amount))
     if allow_tolerance:
-        if diff > amount_tolerance(left.amount, right.amount):
+        tol = amount_tolerance(left.amount, right.amount) + (
+            Decimal(str(fee_amount)) if fee_amount is not None else Decimal("0")
+        )
+        if diff > tol:
             raise TransferMatchError(422, "Transfer legs must have the same amount")
     elif diff != 0:
         raise TransferMatchError(422, "Transfer legs must have the same amount")
@@ -347,6 +352,9 @@ async def apply_transfer_pair(
         txn.user_category = category
         txn.transfer_pair_id = pair_id
         txn.needs_review = False
+    if fee_amount is not None:
+        debit_leg = left if left.amount < 0 else right
+        debit_leg.fee_amount = fee_amount
     await db.commit()
     await db.refresh(left)
     await db.refresh(right)
@@ -359,6 +367,7 @@ async def confirm_transfer_match(
     debit_id: UUID,
     credit_id: UUID,
     kind: str | None = None,
+    fee_amount: Decimal | None = None,
 ) -> UUID:
     if debit_id == credit_id:
         raise TransferMatchError(422, "Choose two different transactions")
@@ -388,6 +397,7 @@ async def confirm_transfer_match(
         credit_id,
         kind=kind or "funds_movement",
         allow_tolerance=True,
+        fee_amount=fee_amount,
     )
     return pair_id
 

@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -43,6 +43,11 @@ class TransactionRead(BaseModel):
     observation_count: int
     needs_review: bool
     tags: list[TagBrief] = Field(default_factory=list)
+    recurring_series_id: UUID | None = None
+    reconciled_at: datetime | None = None
+    fx_rate: Decimal | None = None
+    fee_amount: Decimal | None = None
+    locked_fields: list[str] = Field(default_factory=list)
 
 
 class PaginatedTransactions(BaseModel):
@@ -73,6 +78,11 @@ class TransactionCreate(BaseModel):
     txn_type: TxnType = TxnType.standard
     notes: str | None = None
     counter_account_id: UUID | None = None
+    fx_currency: str | None = Field(default=None, max_length=3)
+    fx_amount: Decimal | None = Field(default=None, gt=0)
+    fx_inr_amount: Decimal | None = Field(default=None, gt=0)
+    fx_rate: Decimal | None = Field(default=None, gt=0)
+    fee_amount: Decimal | None = Field(default=None, ge=0)
 
 
 class TransactionUpdate(BaseModel):
@@ -85,6 +95,11 @@ class TransactionUpdate(BaseModel):
     category: str | None = None
     txn_type: TxnType | None = None
     notes: str | None = None
+    fx_currency: str | None = Field(default=None, max_length=3)
+    fx_amount: Decimal | None = Field(default=None, gt=0)
+    fx_inr_amount: Decimal | None = Field(default=None, gt=0)
+    fx_rate: Decimal | None = Field(default=None, gt=0)
+    fee_amount: Decimal | None = Field(default=None, ge=0)
 
 
 class BulkUpdateRequest(BaseModel):
@@ -93,6 +108,16 @@ class BulkUpdateRequest(BaseModel):
     notes: str | None = None
     merchant: str | None = None
     tag_ids: list[UUID] | None = None
+    tag_op: Literal["replace", "add", "remove"] = "replace"
+    reconciled: bool | None = None
+
+
+class ReconciledUpdate(BaseModel):
+    reconciled: bool
+
+
+class RecurringLinkRequest(BaseModel):
+    cadence: Literal["monthly", "quarterly", "annual", "irregular"] = "monthly"
 
 
 class BulkDeleteRequest(BaseModel):

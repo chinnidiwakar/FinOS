@@ -33,7 +33,7 @@ async def confirm_transfer_match_route(
 ):
     try:
         pair_id = await confirm_transfer_match(
-            db, person_id, body.debit_id, body.credit_id, body.kind
+            db, person_id, body.debit_id, body.credit_id, body.kind, body.fee_amount
         )
     except TransferMatchError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail)
