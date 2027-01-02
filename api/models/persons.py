@@ -26,6 +26,9 @@ class Person(Base):
     # api/services/demo_reset.py — informational only, no request-level
     # restrictions are placed on it.
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    display_currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default="INR", server_default="INR"
+    )
     # Per-user SMS ingest token, sent as X-API-Key → identifies the person.
     # Plaintext bearer token (looked up by value), minted lazily; see api/repos/persons.py.
     sms_ingest_token: Mapped[str | None] = mapped_column(String, unique=True)

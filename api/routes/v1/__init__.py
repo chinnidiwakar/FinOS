@@ -5,7 +5,7 @@ from api.routes.v1 import (
     statement_secrets, bills, recurring, reconciliation, connectors, mcp,
     counterparties, insurance, invites, export, budgets, goals, tags, splits, attachments,
     mfa, loans, retirement, web_push, insights, appearance, merchants, imports,
-    reports, transfer_matches, statement_vault, paychecks, calendar, portfolio_analytics,
+    reports, transfer_matches, statement_vault, paychecks, calendar, portfolio_analytics, fx,
 )
 
 router = APIRouter(prefix="/v1")
@@ -50,3 +50,4 @@ router.include_router(paychecks.router,         prefix="/paychecks",          ta
 router.include_router(calendar.router,          prefix="/calendar",           tags=["calendar"])
 router.include_router(reports.router,           prefix="/reports",            tags=["reports"])
 router.include_router(transfer_matches.router,  prefix="/transfer-matches",   tags=["transfer-matches"])
+router.include_router(fx.router,                prefix="/fx",                 tags=["fx"])

@@ -109,3 +109,102 @@ async def run_fx_refresh_job() -> None:
 
     async with AsyncSessionLocal() as session:
         await refresh_exchange_rates(session)
+
+
+def normalize_currency(currency: str) -> str:
+    ccy = (currency or "").strip().upper()
+    if len(ccy) != 3 or not ccy.isalpha():
+        raise ValueError(f"currency must be a 3-letter ISO code (got {currency!r})")
+    return ccy
+
+
+async def latest_rate_rows(session: AsyncSession) -> list[ExchangeRate]:
+    """Latest rate row per (base, quote), newest first per pair."""
+    rows = (
+        await session.execute(
+            select(ExchangeRate).order_by(
+                ExchangeRate.as_of_date.desc(), ExchangeRate.created_at.desc()
+            )
+        )
+    ).scalars().all()
+    seen: set[tuple[str, str]] = set()
+    out: list[ExchangeRate] = []
+    for row in rows:
+        key = (row.base.upper(), row.quote.upper())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    out.sort(key=lambda r: (r.base, r.quote))
+    return out
+
+
+async def latest_rates(session: AsyncSession) -> dict[tuple[str, str], Decimal]:
+    rows = await latest_rate_rows(session)
+    return {(r.base.upper(), r.quote.upper()): Decimal(str(r.rate)) for r in rows}
+
+
+def convert_currency(
+    amount: Decimal,
+    from_currency: str | None,
+    to_currency: str | None,
+    rates: dict[tuple[str, str], Decimal],
+) -> tuple[Decimal, Decimal | None, bool]:
+    """Convert between any two currencies via INR cross rates.
+
+    Returns (converted_amount, rate_used, missing_rate).
+    """
+    src = normalize_currency(from_currency or REPORTING_CURRENCY)
+    dst = normalize_currency(to_currency or REPORTING_CURRENCY)
+    value = Decimal(str(amount))
+    if src == dst:
+        return value.quantize(Decimal("0.01")), Decimal("1"), False
+    src_rate = Decimal("1") if src == REPORTING_CURRENCY else rates.get((src, REPORTING_CURRENCY))
+    dst_rate = Decimal("1") if dst == REPORTING_CURRENCY else rates.get((dst, REPORTING_CURRENCY))
+    if src_rate is None or dst_rate is None or dst_rate == 0:
+        return value.quantize(Decimal("0.01")), None, True
+    rate = (src_rate / dst_rate).quantize(Decimal("0.00000001"))
+    return (value * src_rate / dst_rate).quantize(Decimal("0.01")), rate, False
+
+
+async def set_manual_rate(
+    session: AsyncSession,
+    base: str,
+    rate: Decimal,
+    *,
+    quote: str = REPORTING_CURRENCY,
+    as_of: date | None = None,
+) -> ExchangeRate:
+    base_ccy = normalize_currency(base)
+    quote_ccy = normalize_currency(quote)
+    if base_ccy == quote_ccy:
+        raise ValueError("base and quote currency must differ")
+    if rate is None or Decimal(str(rate)) <= 0:
+        raise ValueError("rate must be positive")
+    day = as_of or date.today()
+    stmt = (
+        pg_insert(ExchangeRate)
+        .values(
+            id=uuid4(),
+            base=base_ccy,
+            quote=quote_ccy,
+            as_of_date=day,
+            rate=Decimal(str(rate)),
+            source="manual",
+        )
+        .on_conflict_do_update(
+            constraint="uq_exchange_rates_pair_date",
+            set_={"rate": Decimal(str(rate)), "source": "manual"},
+        )
+    )
+    await session.execute(stmt)
+    await session.commit()
+    return (
+        await session.execute(
+            select(ExchangeRate).where(
+                ExchangeRate.base == base_ccy,
+                ExchangeRate.quote == quote_ccy,
+                ExchangeRate.as_of_date == day,
+            )
+        )
+    ).scalar_one()
