@@ -98,3 +98,25 @@ All defined in migration 0001. Query from routes, never modify schema directly.
 ## person_id is mandatory
 Every transaction/holding query must include `.where(Transaction.person_id == person_id)`.
 Repos layer (`api/repos/`) is the enforcement point — don't bypass it with raw queries in routes.
+
+
+## Rules engine v2 (migration 0050)
+- `rule_groups` (person-scoped named groups with `position`/`is_active`) and `category_rules` new columns: `group_id`, `position`, `label`, `conditions JSONB` (nested AND/OR condition tree), `actions JSONB` (ordered action list: set_category/set_merchant/set_notes/append_notes/add_tags/remove_tags/set_tags/mark_transfer/split/ai_categorize). Legacy flat columns stay dual-written for old clients.
+- `rule_run_logs` stores per-run aggregate rows (`rule_id NULL`) + per-matched-rule rows for `/v1/categories/rules/runs`, `/rules/{id}/runs`, `/rules/health` (never matched / similar / recent errors).
+- Rule ordering: group position → rule position → priority → personal over seed. `/rules/preview` simulates the full ordered rule set with action outcomes; `/rules/export` + `/rules/import` (dry-run) carry conditions/actions. Learned rules write structured conditions/actions too. Backup schema bumped to v3.
+
+## Transaction extras (migration 0051)
+- `transactions` gains `recurring_series_id` (FK recurring_series ON DELETE SET NULL), `reconciled_at`, `fx_rate`, `fee_amount`, `locked_fields JSONB` (fields edited by hand; `matcher.py` merges never overwrite locked amount/date/description/merchant/txn_type/source).
+- New endpoints: `/v1/transactions/name-suggestions`, `POST/DELETE /v1/transactions/{id}/recurring` (manual recurring link, expense/income direction, never duplicates existing series), `PATCH /v1/transactions/{id}/reconciled`, list/export `reconciled` filter; bulk supports `tag_op=replace|add|remove`, explicit null notes/merchant clears and reconciled; CSV export adds Notes/Tags/Nature/FX/Fee/Reconciled; transfer-match confirm accepts `fee_amount` with tolerance; manual create/update accepts FX/fee fields.
+
+## Recurring scheduling v2 (migration 0052)
+- `recurring_series` adds `expected_amount`, `second_amount`, `variable_amount`, `source_account_id` (FK holdings SET NULL), `next_expected_source` (`predicted|ack`), `last_ack_payload_key`; detector populates source account + second-most-common amount + variability flag.
+- New routes: `GET /v1/recurring/upcoming?days=30` (projected occurrences + income/expense totals), `GET /v1/recurring/calendar?from&to`, `POST /v1/recurring/{id}/ack` (records payload key and optionally shifts next_expected). `GET /v1/bills/anomalies` exposes bill >25% above trailing average.
+
+## Reports v2 (migration 0053)
+- `report_presets` (person-scoped saved report view: name, report_type, params JSONB) and `report_monthly_snapshots` (unique person+month cached income/expense/net/savings_rate/net_worth + payload JSONB).
+- New routes: `/v1/reports/overview?from&to` (totals + previous period comparison + category deltas + top merchants), `/v1/reports/monthly-comparison?month`, `/v1/reports/monthly-trend?months`, `/v1/reports/presets` CRUD, `/v1/reports/snapshots` (lazily refreshes selected/current month).
+
+## Multi-currency v2 (migration 0054)
+- `persons.display_currency` (3-letter code, default INR).
+- New `/v1/fx` routes: `GET /fx/rates` (latest per pair), `PUT /fx/rates/{currency}` manual override, `POST /fx/refresh`, `GET /fx/convert?amount&from_currency&to_currency` (cross via INR), `GET/PATCH /fx/preferences`.
