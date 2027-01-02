@@ -5,7 +5,16 @@ from api.models.connections import Connection
 from api.models.counterparties import Counterparty
 from api.models.holdings import Holding, HoldingFlow, HoldingValuation
 from api.models.invites import AppSetting, DismissedDuplicatePair, InviteCode
-from api.models.planning import Budget, Goal, GoalPledge, Tag, TransactionAttachment, TransactionTag
+from api.models.planning import (
+    Budget,
+    Goal,
+    GoalPledge,
+    MonthlySnapshot,
+    ReportPreset,
+    Tag,
+    TransactionAttachment,
+    TransactionTag,
+)
 from api.models.sure_advanced import Loan, RetirementPlan, UserMfa, WebPushSubscription
 from api.models.tracking import ExchangeRate, Insight
 from api.models.insurance import (
@@ -48,6 +57,8 @@ __all__ = [
     "McpOAuthClient",
     "McpOAuthGrant",
     "Merchant",
+    "MonthlySnapshot",
+    "ReportPreset",
     "Person",
     "PolicyDataSource",
     "PolicyDocument",
