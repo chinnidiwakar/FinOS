@@ -73,6 +73,10 @@
 - `/v1/investments/analytics/*`: `performance` (snapshot-based TWR, volatility/Sharpe/Sortino/max-drawdown, XIRR only for gold lots + NPS reported), `xray` (concentration/currency/asset-class/liquidity/emergency-fund/coverage checks), `allocation` (drift + rebalance plan), `PUT targets`.
 - Valuation-first: cost-basis lots/FIFO/realized gains, benchmarks and income-by-security are deferred until trade/lot ingestion exists.
 
+## Retirement Monte Carlo (migration 0048)
+- `retirement_plans.return_volatility_pct Numeric(6,3) NOT NULL DEFAULT 12.000` — annual return volatility saved alongside the FIRE plan (`GET/PUT /v1/retirement/plan`).
+- `POST /v1/reports/monte-carlo` — stateless seeded simulation (`plan`, `simulations` 100–5000 default 2000, `seed` default 42) using annual log-normal returns; returns success probability, P10–P90 corpus bands by age, probability of reaching the FIRE target, median years corpus lasts and `assumptions_note` (`api/services/monte_carlo.py`). No extra table.
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);

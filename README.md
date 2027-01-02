@@ -384,6 +384,7 @@ Recent additive migrations (run `alembic upgrade head` after pulling):
 - `0045` — `statement_documents` (Statement Vault) and `csv_import_profiles`
 - `0046` — bill occurrence fields, `rejected_bill_payments`, `paycheck_schedules`, `calendar_feeds`
 - `0047` — `portfolio_targets` for allocation drift/rebalance
+- `0048` — `retirement_plans.return_volatility_pct` for Monte Carlo retirement simulation
 
 Optional `.env` variables for Web Push notifications:
 ```env

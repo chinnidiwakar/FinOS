@@ -81,6 +81,9 @@ class RetirementPlan(Base):
     monthly_contribution: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=Decimal("0"))
     monthly_expense_today: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=Decimal("50000"))
     expected_return_pct: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False, default=Decimal("10.000"))
+    return_volatility_pct: Mapped[Decimal] = mapped_column(
+        Numeric(6, 3), nullable=False, default=Decimal("12.000")
+    )
     inflation_pct: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False, default=Decimal("6.000"))
     safe_withdrawal_pct: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False, default=Decimal("4.000"))
     updated_at: Mapped[datetime] = mapped_column(
