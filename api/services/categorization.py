@@ -11,8 +11,8 @@ takes display precedence via COALESCE(user_category, category) in views.
 """
 
 import logging
-import re
-from datetime import date
+import time
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -22,104 +22,56 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.models.transactions import CategoryRule, Transaction, TxnType
 from api.repos.category_rules import get_active_rules_ordered, record_rule_hits
 from api.schemas.categories import STANDARD_CATEGORIES
+from api.services import rules_engine as rules_engine
 
 logger = logging.getLogger(__name__)
 
 
 # ── Rule engine ───────────────────────────────────────────────────────────────
 
-def _matches(rule: CategoryRule, text: str) -> bool:
-    pattern = (rule.pattern or "").strip()
-    if not pattern:
-        return True
-    t = text.lower()
-    p = pattern.lower()
-    if rule.pattern_type == "contains":
-        return p in t
-    if rule.pattern_type == "exact":
-        return t == p
-    if rule.pattern_type == "regex":
-        try:
-            return bool(re.search(p, t, re.IGNORECASE))
-        except re.error:
-            logger.warning("Bad regex in rule %s: %r", rule.id, rule.pattern)
-            return False
-    return False
-
-
-def _amount_covers(rule: CategoryRule, amount: Decimal | None) -> bool:
-    if amount is None:
-        return True
-    value = abs(Decimal(amount))
-    exact = getattr(rule, "amount_exact", None)
-    minimum = getattr(rule, "amount_min", None)
-    maximum = getattr(rule, "amount_max", None)
-    if exact is not None and value != abs(Decimal(exact)):
-        return False
-    if minimum is not None and value < abs(Decimal(minimum)):
-        return False
-    if maximum is not None and value > abs(Decimal(maximum)):
-        return False
-    return True
-
-
 def rule_covers(rule: CategoryRule, text: str, amount: Decimal | None = None) -> bool:
-    """Whether `rule` would fire against `text` — the merchant_clean scoping
-    check plus the pattern match, factored out so rule_learning.py can ask
-    "is this merchant already covered?" using the exact same logic the rule
-    engine itself uses, instead of a second, driftable copy of it."""
-    if rule.merchant_clean and rule.merchant_clean.lower() not in text.lower():
-        return False
-    if not _amount_covers(rule, amount):
-        return False
-    return _matches(rule, text)
+    """Whether `rule` would fire against `text` — shared with rule_learning.py so
+    both use the same conditions evaluator."""
+    return rules_engine.rule_covers_text(rule, text, amount)
 
 
-def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[int, UUID | None]:
+def _apply_rules_to_one(
+    txn: Transaction,
+    rules: list[CategoryRule],
+    *,
+    tags: set[str] | None = None,
+    pending: list | None = None,
+) -> tuple[int, UUID | None]:
     """
-    Match `rules` (priority-ordered) against a single transaction, in place.
-    Returns (changed_fields, matched_rule_id):
-      - changed_fields: how many distinct fields changed (0-3: category,
-        needs_review, txn_type) — matches apply_rules' original per-transaction
-        counting so callers' logged "updated" counts are unaffected.
-      - matched_rule_id: the rule that matched this pass (for hit-count
-        telemetry), or None if nothing matched.
+    Match `rules` (ordered) against a single transaction, in place.
+    Returns (changed_fields, matched_rule_id). Sync actions apply immediately;
+    tag/split actions are appended to `pending` for async flushing.
     """
     from api.schemas.transactions import CATEGORY_TO_TXN_TYPE, resolve_txn_type
 
-    # "Not my money" rows are manually classified (nature + counterparty). Leave
-    # their category/txn_type alone so automation can't silently reclassify them
-    # back into spend/income. Clearing the nature is a user action.
     if txn.nature is not None:
         return 0, None
 
-    # merchant_clean can be a truncated/lossy version of description_raw (e.g.
-    # Axis SMS narrations get cut off by the carrier before we ever see them —
-    # "SWIGGY INSTAMART PRIVATE LIM..." arrived as merchant_clean="SWIG"), which
-    # used to hide the fuller text from every rule when merchant_clean was
-    # merchant_clean-or-nothing. Search both so a rule can match whichever field
-    # actually has the identifying text.
-    target = " ".join(filter(None, [txn.merchant_clean, txn.description_raw]))
+    tag_set = tags or set()
     is_refund = txn.txn_type == TxnType.refund
     changed_fields = 0
     matched_rule_id: UUID | None = None
     for rule in rules:
-        # Ingest-detected refunds/EMI-reversals should only match structural
-        # rules (Transfer / Credit Card Payment / Refund), never debit rules
-        # like "EMI" or "Shopping".
-        if is_refund and rule.category not in CATEGORY_TO_TXN_TYPE:
+        eff_category = rules_engine.rule_effective_category(rule)
+        # Ingest-detected refunds should only match structural rules
+        # (Transfer / Credit Card Payment / Refund), never debit rules.
+        if is_refund and eff_category not in CATEGORY_TO_TXN_TYPE:
             continue
-        if rule_covers(rule, target, txn.amount):
-            matched_rule_id = rule.id
-            if txn.category != rule.category:
-                txn.category = rule.category
-                txn.subcategory = rule.subcategory
-                changed_fields += 1
-            # Rules are deterministic — always clear the review flag
-            if txn.needs_review:
-                txn.needs_review = False
-                changed_fields += 1
-            break
+        if not rules_engine.rule_matches(rule, txn, tag_set):
+            continue
+        matched_rule_id = rule.id
+        changed_fields += rules_engine.apply_actions_sync(
+            txn, rules_engine.rule_actions(rule), pending=pending
+        )
+        if txn.needs_review:
+            txn.needs_review = False
+            changed_fields += 1
+        break
 
     if is_refund and matched_rule_id is None and txn.category is None and txn.user_category is None:
         txn.category = "Refund"
@@ -128,11 +80,6 @@ def _apply_rules_to_one(txn: Transaction, rules: list[CategoryRule]) -> tuple[in
         changed_fields += 1
 
     # Keep txn_type in sync with the effective category (user override wins).
-    # Unconditional — not just inside the match branch above — so a category
-    # set by an old LLM run or a manual edit, with no *current* rule matching
-    # its text, still gets its txn_type corrected every pass instead of
-    # staying stuck forever (found via a real ₹2.7L "Transfer"-categorized
-    # balance that kept counting as spend because nothing ever revisited it).
     effective = txn.user_category or txn.category
     new_type = resolve_txn_type(effective, txn.txn_type)
     if txn.txn_type != new_type:
@@ -146,50 +93,74 @@ async def apply_rules(
     person_id: UUID,
     from_date: date | None = None,
     to_date: date | None = None,
+    trigger: str = "manual",
 ) -> int:
     """
     Apply all active rules to every transaction owned by person_id.
-    Updates `category` (and `subcategory`) but NEVER `user_category`.
-    Returns the number of transactions whose category was set or changed.
-
-    This is an O(transactions x rules) full sweep — appropriate for the
-    nightly job and bulk statement imports, but too expensive to run after
-    every single inserted SMS/email row (person history only grows). Use
-    apply_rules_to_txn for that hot path instead.
+    Updates `category` (and subcategory), tags/notes/merchant/splits according to
+    a matching rule's actions, but NEVER `user_category`.
+    Returns the number of transactions changed.
     """
     rules = await get_active_rules_ordered(session, person_id)
     if not rules:
         return 0
+    started = datetime.now(timezone.utc)
+    t0 = time.perf_counter()
 
     q = select(Transaction).where(Transaction.person_id == person_id)
     if from_date:
         q = q.where(Transaction.txn_date >= from_date)
     if to_date:
         q = q.where(Transaction.txn_date <= to_date)
-    txns_result = await session.execute(q)
-    txns = list(txns_result.scalars())
+    txns = list((await session.execute(q)).scalars())
 
+    tags_map = await rules_engine.load_txn_tags_map(session, person_id, [t.id for t in txns])
     updated = 0
-    matched_rule_ids: list[UUID] = []
+    matched_by_rule: dict[UUID, int] = {}
+    changed_by_rule: dict[UUID, int] = {}
+    pending: list = []
     for txn in txns:
-        changed, matched_rule_id = _apply_rules_to_one(txn, rules)
-        updated += changed
+        changed, matched_rule_id = _apply_rules_to_one(
+            txn, rules, tags=tags_map.get(txn.id, set()), pending=pending
+        )
+        if changed:
+            updated += 1
         if matched_rule_id is not None:
-            matched_rule_ids.append(matched_rule_id)
+            matched_by_rule[matched_rule_id] = matched_by_rule.get(matched_rule_id, 0) + 1
+            if changed:
+                changed_by_rule[matched_rule_id] = changed_by_rule.get(matched_rule_id, 0) + 1
 
-    await record_rule_hits(session, matched_rule_ids)
-    if updated or matched_rule_ids:
-        await session.commit()
-        logger.info("Rule engine: updated %d transactions for person %s", updated, person_id)
+    if pending:
+        await rules_engine.flush_pending_actions(session, person_id, pending)
+
+    matched_ids: list[UUID] = []
+    for rid, count in matched_by_rule.items():
+        matched_ids.extend([rid] * count)
+    await record_rule_hits(session, matched_ids)
+
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    await rules_engine.record_rule_run(
+        session,
+        person_id=person_id,
+        trigger=trigger,
+        scanned=len(txns),
+        matched_by_rule=matched_by_rule,
+        changed_by_rule=changed_by_rule,
+        changed_txns=updated,
+        started_at=started,
+        duration_ms=duration_ms,
+    )
+    await session.commit()
+    logger.info("Rule engine: updated %d transactions for person %s", updated, person_id)
     return updated
 
 
-async def apply_rules_to_txn(session: AsyncSession, txn_id: UUID, person_id: UUID) -> bool:
+async def apply_rules_to_txn(
+    session: AsyncSession, txn_id: UUID, person_id: UUID, trigger: str = "ingest"
+) -> bool:
     """
     Apply all active rules to exactly one transaction — the per-ingest hot
     path (SMS/email insert a single row and immediately want it categorized).
-    Same matching core as apply_rules, just scoped to one row instead of the
-    person's entire history. Returns whether anything changed.
     """
     rules = await get_active_rules_ordered(session, person_id)
     if not rules:
@@ -198,12 +169,30 @@ async def apply_rules_to_txn(session: AsyncSession, txn_id: UUID, person_id: UUI
     txn = await session.get(Transaction, txn_id)
     if txn is None or txn.person_id != person_id:
         return False
+    started = datetime.now(timezone.utc)
+    t0 = time.perf_counter()
 
-    changed_fields, matched_rule_id = _apply_rules_to_one(txn, rules)
+    tags_map = await rules_engine.load_txn_tags_map(session, person_id, [txn.id])
+    pending: list = []
+    changed_fields, matched_rule_id = _apply_rules_to_one(
+        txn, rules, tags=tags_map.get(txn.id, set()), pending=pending
+    )
+    if pending:
+        await rules_engine.flush_pending_actions(session, person_id, pending)
     if matched_rule_id is not None:
         await record_rule_hits(session, [matched_rule_id])
-    if changed_fields or matched_rule_id is not None:
-        await session.commit()
+    await rules_engine.record_rule_run(
+        session,
+        person_id=person_id,
+        trigger=trigger,
+        scanned=1,
+        matched_by_rule={matched_rule_id: 1} if matched_rule_id is not None else {},
+        changed_by_rule={matched_rule_id: 1} if matched_rule_id is not None and changed_fields else {},
+        changed_txns=1 if changed_fields else 0,
+        started_at=started,
+        duration_ms=int((time.perf_counter() - t0) * 1000),
+    )
+    await session.commit()
     return bool(changed_fields)
 
 

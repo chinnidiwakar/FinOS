@@ -4,8 +4,8 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Numeric, String, Text, Time, UniqueConstraint, event, func
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, Time, UniqueConstraint, event, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.core.database import Base
@@ -215,6 +215,61 @@ class CategoryRule(Base):
     hit_count: Mapped[int] = mapped_column(nullable=False, default=0)
     last_matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # Rules v2: structured condition tree + ordered actions. Legacy pattern/
+    # pattern_type/merchant_clean/amount_* stay populated for backward compat.
+    group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rule_groups.id", ondelete="SET NULL")
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    label: Mapped[str | None] = mapped_column(String(120))
+    conditions: Mapped[dict | None] = mapped_column(JSONB)
+    actions: Mapped[list | None] = mapped_column(JSONB)
+
+
+class RuleGroup(Base):
+    """Named rule group for ordering user rules (sure-style groups)."""
+
+    __tablename__ = "rule_groups"
+    __table_args__ = (
+        UniqueConstraint("person_id", "name", name="uq_rule_groups_person_name"),
+        Index("ix_rule_groups_person_id", "person_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("persons.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RuleRunLog(Base):
+    """Per-run rule-engine telemetry: aggregate rows (rule_id NULL) and
+    per-matched-rule rows power health / run-history views."""
+
+    __tablename__ = "rule_run_logs"
+    __table_args__ = (
+        Index("ix_rule_run_logs_person_started", "person_id", "started_at"),
+        Index("ix_rule_run_logs_rule_id", "rule_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("persons.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("category_rules.id", ondelete="CASCADE")
+    )
+    trigger: Mapped[str] = mapped_column(String(24), nullable=False, server_default="manual")
+    scanned: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    matched: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
 
 
 class UserCategory(Base):

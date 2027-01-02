@@ -205,7 +205,7 @@ async def test_roundtrip_imports_everything_and_is_idempotent(db_session, tmp_pa
     backup = await _zip_body(db_session, src.id)
     with zipfile.ZipFile(io.BytesIO(backup)) as zf:
         manifest = json.loads(zf.read("manifest.json"))
-        assert manifest["schema_version"] == 2
+        assert manifest["schema_version"] == 3
         assert "counterparties.csv" in zf.namelist()
         assert "transaction_splits.csv" in zf.namelist()
         assert "transaction_attachments.csv" in zf.namelist()

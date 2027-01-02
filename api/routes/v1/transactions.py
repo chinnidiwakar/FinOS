@@ -20,7 +20,7 @@ from api.repos.holdings import adjust_wallet_balance, get_holding
 from api.schemas.transactions import (
     BulkDeleteRequest, BulkUpdateRequest, CategoryUpdate, LinkTransferRequest,
     UnlinkTransferRequest,
-    NatureUpdate, NoteUpdate, PaginatedTransactions,
+    NatureUpdate, NoteUpdate, PaginatedTransactions, TagBrief,
     TransactionCreate, TransactionRead, TransactionUpdate, resolve_txn_type,
 )
 from api.services.counterparty import find_or_create_counterparty
@@ -28,6 +28,33 @@ from api.services.merchant_matching import match_new_transactions
 from api.services.transfer_matching import TransferMatchError, apply_transfer_pair
 
 router = APIRouter()
+
+
+async def _txn_reads(db: DB, txns: list[Transaction]) -> list[TransactionRead]:
+    """Serialise transactions with their tags in one batched query (no N+1)."""
+    reads = [TransactionRead.model_validate(t) for t in txns]
+    if not reads:
+        return reads
+    from api.models.planning import Tag, TransactionTag
+
+    rows = (
+        await db.execute(
+            select(TransactionTag.transaction_id, Tag)
+            .join(Tag, Tag.id == TransactionTag.tag_id)
+            .where(TransactionTag.transaction_id.in_([t.id for t in txns]))
+            .order_by(Tag.name.asc())
+        )
+    ).all()
+    by_txn: dict[UUID, list[TagBrief]] = {}
+    for tid, tag in rows:
+        by_txn.setdefault(tid, []).append(TagBrief.model_validate(tag))
+    for r in reads:
+        r.tags = by_txn.get(r.id, [])
+    return reads
+
+
+async def _txn_read(db: DB, txn: Transaction) -> TransactionRead:
+    return (await _txn_reads(db, [txn]))[0]
 
 # A positive cc_payment is the card-side acknowledgment that a bill was paid —
 # not a real transaction on its own (the actual money movement is the matching
@@ -246,8 +273,9 @@ async def get_transactions(
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
+    txns = list(items_result.scalars())
     return PaginatedTransactions(
-        items=list(items_result.scalars()),
+        items=await _txn_reads(db, txns),
         total=total,
         page=page,
         page_size=page_size,
@@ -299,7 +327,8 @@ async def dismiss_duplicate(body: DismissDuplicateRequest, db: DB, person_id: Pe
 async def merge_duplicate(keep_id: UUID, body: MergeTransactionRequest, db: DB, person_id: PersonID):
     from api.services.duplicate_review import merge_transactions
 
-    return await merge_transactions(db, person_id, keep_id, body.drop_id)
+    merged = await merge_transactions(db, person_id, keep_id, body.drop_id)
+    return await _txn_read(db, merged)
 
 
 @router.get("/export")
@@ -486,7 +515,7 @@ async def unlink_transfer(body: UnlinkTransferRequest, db: DB, person_id: Person
         leg.needs_review = True
     await db.commit()
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 @router.get("/{txn_id}/transfer-candidates", response_model=list[TransactionRead])
@@ -548,7 +577,7 @@ async def update_category(txn_id: UUID, body: CategoryUpdate, db: DB, person_id:
         except Exception:
             pass
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 @router.patch("/{txn_id}/nature", response_model=TransactionRead)
@@ -600,7 +629,7 @@ async def update_nature(txn_id: UUID, body: NatureUpdate, db: DB, person_id: Per
 
     await db.commit()
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 @router.patch("/{txn_id}/notes", response_model=TransactionRead)
@@ -614,7 +643,7 @@ async def update_notes(txn_id: UUID, body: NoteUpdate, db: DB, person_id: Person
     txn.notes = body.notes
     await db.commit()
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 @router.post("", response_model=TransactionRead, status_code=201)
@@ -731,7 +760,7 @@ async def create_manual_transaction(body: TransactionCreate, db: DB, person_id: 
         await adjust_wallet_balance(db, counter_holding, -signed, body.txn_date)
 
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 @router.patch("/{txn_id}", response_model=TransactionRead)
@@ -931,7 +960,7 @@ async def update_manual_transaction(
         await adjust_wallet_balance(db, holding, delta, dt)
 
     await db.refresh(txn)
-    return txn
+    return await _txn_read(db, txn)
 
 
 async def _cleanup_txn_links(db: DB, txn_id: UUID, person_id: UUID) -> None:

@@ -143,6 +143,11 @@ async def learn_rules_from_corrections(session: AsyncSession, person_id: UUID) -
                 category=consensus_category,
                 priority=_LEARNED_RULE_PRIORITY,
                 is_active=agreeing,
+                conditions={
+                    "op": "and",
+                    "children": [{"field": "text", "operator": "contains", "value": pattern}],
+                },
+                actions=[{"type": "set_category", "category": consensus_category}],
             ))
             created += 1
         # else: existing is a 'user' rule with this same pattern text —

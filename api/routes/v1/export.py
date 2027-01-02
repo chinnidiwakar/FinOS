@@ -59,7 +59,7 @@ _MAX_ZIP_BYTES = 50 * 1024 * 1024  # 50 MB upload guard
 _MAX_CSV_ENTRY_BYTES = 50 * 1024 * 1024
 _MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024  # per attachment
 _MAX_TOTAL_ATTACHMENT_BYTES = 100 * 1024 * 1024  # per import
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def _safe_cell(val: object) -> str:
@@ -395,11 +395,20 @@ async def export_zip(db: DB, person_id: PersonID):
     rule_headers = [
         "id", "pattern", "pattern_type", "merchant_clean", "category",
         "subcategory", "priority", "is_active",
+        # v3 appended columns
+        "amount_min", "amount_max", "amount_exact", "label", "position",
+        "conditions", "actions",
     ]
     rule_rows = [
         [
             str(r.id), r.pattern, r.pattern_type, r.merchant_clean,
             r.category, r.subcategory, r.priority, r.is_active,
+            r.amount_min if r.amount_min is not None else "",
+            r.amount_max if r.amount_max is not None else "",
+            r.amount_exact if r.amount_exact is not None else "",
+            r.label or "", r.position or 0,
+            json.dumps(r.conditions) if r.conditions else "",
+            json.dumps(r.actions) if r.actions else "",
         ]
         for r in rules
     ]
@@ -758,16 +767,45 @@ async def import_zip(db: DB, person_id: PersonID, file: UploadFile = File(...)):
                 existing_bills.add(key)
                 res.bills_imported += 1
 
-            # 6. Category Rules — skip duplicate (pattern.lower(), pattern_type).
+            # 6. Category Rules — skip duplicate (pattern.lower(), pattern_type)
+            # for legacy rows; v3 rows carry conditions/actions so dedupe on the
+            # canonical JSON signature when present.
             existing_rules = {
                 (r.pattern.lower(), r.pattern_type)
                 for r in (await db.execute(select(CategoryRule).where(CategoryRule.person_id == person_id))).scalars().all()
             }
+            existing_rule_sigs = set()
+            for existing_rule in (
+                await db.execute(select(CategoryRule).where(CategoryRule.person_id == person_id))
+            ).scalars().all():
+                from api.services import rules_engine
+
+                existing_rule_sigs.add(
+                    str(rules_engine.rule_conditions(existing_rule))
+                    + "|" + str(rules_engine.rule_actions(existing_rule))
+                )
             for row in _read_csv_rows(zf, "category_rules.csv"):
                 pattern = (row.get("pattern") or "").strip()
                 ptype = (row.get("pattern_type") or "contains").strip()
                 cat = (row.get("category") or "").strip()
-                if not pattern or not cat or (pattern.lower(), ptype) in existing_rules:
+                conditions = None
+                actions = None
+                if (row.get("conditions") or "").strip():
+                    try:
+                        conditions = json.loads(row["conditions"])
+                    except (ValueError, TypeError):
+                        conditions = None
+                if (row.get("actions") or "").strip():
+                    try:
+                        actions = json.loads(row["actions"])
+                    except (ValueError, TypeError):
+                        actions = None
+                if conditions is not None or actions is not None:
+                    sig = str(conditions or {}) + "|" + str(actions or [])
+                    if sig in existing_rule_sigs:
+                        continue
+                    existing_rule_sigs.add(sig)
+                elif not pattern or not cat or (pattern.lower(), ptype) in existing_rules:
                     continue
                 db.add(CategoryRule(
                     id=uuid4(),
@@ -778,6 +816,13 @@ async def import_zip(db: DB, person_id: PersonID, file: UploadFile = File(...)):
                     merchant_clean=row.get("merchant_clean") or None,
                     category=cat,
                     subcategory=row.get("subcategory") or None,
+                    amount_min=_parse_decimal(row.get("amount_min")),
+                    amount_max=_parse_decimal(row.get("amount_max")),
+                    amount_exact=_parse_decimal(row.get("amount_exact")),
+                    label=(row.get("label") or "").strip() or None,
+                    position=_parse_int(row.get("position"), 0),
+                    conditions=conditions,
+                    actions=actions,
                     priority=_parse_int(row.get("priority"), 0),
                     is_active=_parse_bool(row.get("is_active"), True),
                 ))

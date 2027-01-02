@@ -8,6 +8,14 @@ from pydantic import BaseModel, Field
 from api.models.transactions import TxnType
 
 
+class TagBrief(BaseModel):
+    model_config = {"from_attributes": True}
+
+    id: UUID
+    name: str
+    color: str | None = None
+
+
 class TransactionRead(BaseModel):
     model_config = {"from_attributes": True}
     id: UUID
@@ -34,6 +42,7 @@ class TransactionRead(BaseModel):
     is_pending: bool
     observation_count: int
     needs_review: bool
+    tags: list[TagBrief] = Field(default_factory=list)
 
 
 class PaginatedTransactions(BaseModel):

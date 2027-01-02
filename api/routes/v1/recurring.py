@@ -77,7 +77,7 @@ def detect_price_changes(series_rows, latest_by_key: dict[str, tuple[_Decimal, _
     """Pure helper: flag active/confirmed expense series whose latest charge rose >= 3% and >= ₹20."""
     alerts: list[PriceChangeAlert] = []
     for s in series_rows:
-        if s.direction != "expense":  # income credits aren't bills whose price can rise
+        if getattr(s, "direction", "expense") != "expense":  # income credits aren't bills whose price can rise
             continue
         info = latest_by_key.get(s.merchant_key)
         if not info:
