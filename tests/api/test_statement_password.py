@@ -14,7 +14,14 @@ All tests are pure-Python (no DB, no PDFs). They verify:
 from datetime import date
 
 
-from api.services.statement_password import candidate_passwords, _name_token, _ddmm, _ddmmyyyy
+from api.services.statement_password import (
+    candidate_passwords,
+    extract_customer_id_hints,
+    holding_password_extras,
+    _name_token,
+    _ddmm,
+    _ddmmyyyy,
+)
 
 
 # ── Helper unit tests ─────────────────────────────────────────────────────────
@@ -179,6 +186,87 @@ class TestSbiCardCandidates:
             "sbi card", "", self._dob, "5172", override={"password": "pw123"},
         )
         assert cands[0] == "pw123"
+
+
+# ── IDBI ──────────────────────────────────────────────────────────────────────
+# IDBI e-statements unlock with the 8-digit Customer ID (CIF). That isn't
+# derivable from name/DOB/last4 — it arrives as an extra hint (harvested from
+# the email body/subject or holding metadata) or as an explicit override.
+
+class TestIdbiCandidates:
+    _dob = date(1990, 3, 15)
+
+    def test_customer_id_extra_is_first(self):
+        cands = candidate_passwords("idbi", "Rohan Verma", self._dob, "6953",
+                                    extras=["82744058"])
+        assert cands[0] == "82744058"
+
+    def test_explicit_override_beats_extra(self):
+        cands = candidate_passwords(
+            "idbi", "Rohan Verma", self._dob, "6953",
+            override={"password": "manual"}, extras=["82744058"],
+        )
+        assert cands[0] == "manual"
+        assert cands[1] == "82744058"
+
+    def test_extras_survive_missing_name(self):
+        cands = candidate_passwords("idbi", "", None, None, extras=["82744058"])
+        assert cands == ["82744058"]
+
+    def test_derived_fallbacks_still_emitted(self):
+        cands = candidate_passwords("idbi", "Rohan Verma", self._dob, "6953",
+                                    extras=["82744058"])
+        assert "ROHA1503" in cands
+        assert "roha6953" in cands or "ROHA6953" in cands
+
+    def test_no_duplicates(self):
+        cands = candidate_passwords("idbi", "Rohan Verma", self._dob, "6953",
+                                    extras=["82744058", "82744058"])
+        assert len(cands) == len(set(cands))
+
+
+class TestCustomerIdHints:
+    def test_labelled_customer_id(self):
+        assert extract_customer_id_hints(
+            "Dear Customer, Your Customer ID: 82744058"
+        ) == ["82744058"]
+
+    def test_customer_id_is(self):
+        assert extract_customer_id_hints("Customer ID is 82744058.") == ["82744058"]
+
+    def test_customer_id_is_colon(self):
+        assert extract_customer_id_hints("Customer ID is: 82744058") == ["82744058"]
+
+    def test_cust_id_and_cif(self):
+        assert extract_customer_id_hints(
+            "Cust. ID - 12345678\nCIF No. 87654321"
+        ) == ["12345678", "87654321"]
+
+    def test_dedupes_across_texts(self):
+        texts = ["Customer ID: 82744058", "CIF 82744058", "Customer ID: 11112222"]
+        assert extract_customer_id_hints(*texts) == ["82744058", "11112222"]
+
+    def test_no_false_positive_on_amounts(self):
+        assert extract_customer_id_hints("Statement for Oct 2026. Balance INR 84,800.43") == []
+
+    def test_ignores_missing_text(self):
+        assert extract_customer_id_hints(None, "", "nothing here") == []
+
+
+class TestHoldingPasswordExtras:
+    def test_customer_id_metadata(self):
+        meta = {"customer_id": "82744058", "account_number": "0426104000126953"}
+        extras = holding_password_extras("idbi", meta)
+        assert extras[0] == "82744058"
+
+    def test_idbi_account_number_variants(self):
+        meta = {"account_number": "0426104000126953"}
+        extras = holding_password_extras("idbi", meta)
+        assert "0426104000126953" in extras
+        assert "426104000126953" in extras
+
+    def test_non_idbi_ignores_account_number(self):
+        assert holding_password_extras("hdfc", {"account_number": "0426104000126953"}) == []
 
 
 # ── Unknown bank fallback ─────────────────────────────────────────────────────

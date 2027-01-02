@@ -533,6 +533,65 @@ def _metadata_last4(meta: dict | None) -> str:
     return account_number[-4:] if len(account_number) >= 4 else ""
 
 
+def _extract_last4_from_idbi_filename(filename: str) -> str | None:
+    """
+    IDBI email statements carry the account suffix as the last underscore token:
+      I_<DDMMYYYY>_<branch>_<seq>_<last6>.PDF  →  last-4 = trailing 4 of last6.
+    Used only when the bank is IDBI (so date/sequence digits in other banks'
+    filenames can never be misread as a card suffix).
+    """
+    m = re.search(r"_(\d{6,})$", Path(filename).stem)
+    return m.group(1)[-4:] if m else None
+
+
+def _statement_extra_passwords(
+    bank: str,
+    holding,
+    subject: str,
+    email_text: str | None,
+) -> list[str]:
+    """
+    Password hints that can't be derived from name/DOB/last4.
+
+    IDBI Bank e-statements are locked with the 8-digit Customer ID (CIF):
+      - explicit `customer_id` / `cif` stored on holding metadata
+      - labelled ids in the email body/subject ("Customer ID: …", "CIF No. …")
+      - unlabelled standalone 8-digit numbers in the email/subject as a bounded
+        fallback (wrong guesses only cost one failed PDF open)
+      - IDBI account-number forms (cheap fallback for unusual statements)
+    """
+    from api.services.statement_password import (
+        extract_customer_id_hints,
+        holding_password_extras,
+    )
+
+    meta = (getattr(holding, "metadata_", None) or {}) if holding is not None else {}
+    # Labelled ids from the email/subject first (the most specific signal), then
+    # metadata identifiers and account-number fallbacks.
+    hints: list[str] = extract_customer_id_hints(email_text, subject)
+    hints.extend(holding_password_extras(bank, meta))
+
+    if bank == "idbi":
+        # Bounded scan of bare 8-digit tokens (IDBI CIF length) for emails whose
+        # wording doesn't match the labelled patterns above.
+        for text in (subject, email_text):
+            if not text or len(hints) >= 16:
+                continue
+            for m in re.finditer(r"(?<!\d)(\d{8})(?!\d)", text):
+                hints.append(m.group(1))
+                if len(hints) >= 16:
+                    break
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for h in hints:
+        h = str(h).strip()
+        if h and h not in seen:
+            seen.add(h)
+            out.append(h)
+    return out
+
+
 async def _resolve_account_by_bank(
     db: AsyncSession, person_id: UUID, bank: str, suffix: str | None, holding_type: str,
 ) -> UUID | None:
@@ -571,14 +630,18 @@ async def _process_statement_attachment(
     filename: str,
     content: bytes,
     person_id: UUID,
+    email_text: str | None = None,
 ) -> tuple[str, int, str | None, str | None]:
     """
     Ingest a CC or bank-account statement PDF attachment.
     Returns (status, inserted_count, last4, error_message).
+
+    `email_text` is the message body (plain text, HTML stripped) when available —
+    used to harvest non-derivable password hints such as an IDBI Customer ID.
     """
     from api.models.holdings import Holding
     from api.models.persons import Person
-    from api.repos.statement_secrets import get_dob, get_override
+    from api.repos.statement_secrets import get_dob, get_override, set_override
     from api.services.statement_ingest import ingest_statement_bytes
     from api.services.statement_password import candidate_passwords as _candidate_passwords
 
@@ -711,6 +774,8 @@ async def _process_statement_attachment(
             tmp_path.unlink(missing_ok=True)
 
     last4 = _extract_last4(subject) or _extract_last4(filename)
+    if last4 is None and bank == "idbi":
+        last4 = _extract_last4_from_idbi_filename(filename)
 
     if last4 is not None:
         # last4 alone doesn't say which kind of account this is, and the two
@@ -798,10 +863,13 @@ async def _process_statement_attachment(
         holding = await db.get(Holding, account_id)
         holding_last4 = _metadata_last4(holding.metadata_) if holding else ""
 
-        candidates = _candidate_passwords(bank, person_name, dob, holding_last4 or last4, override) or [None]
+        extras = _statement_extra_passwords(bank, holding, subject, email_text)
+        candidates = _candidate_passwords(
+            bank, person_name, dob, holding_last4 or last4, override, extras=extras,
+        ) or [None]
 
         try:
-            inserted, skipped_count = await ingest_statement_bytes(
+            inserted, skipped_count, working_password = await ingest_statement_bytes(
                 db,
                 holding_id=account_id,
                 person_id=person_id,
@@ -810,6 +878,7 @@ async def _process_statement_attachment(
                 candidate_passwords=candidates,
                 source="email",
                 source_ref=msg_id,
+                return_password=True,
             )
         except ValueError as exc:
             last_error = exc
@@ -823,6 +892,19 @@ async def _process_statement_attachment(
                 f"{name} parsing '{filename}'" + (f": {msg}" if msg else "")
             )
             continue
+
+        if bank == "idbi" and working_password and override.get("password") != working_password:
+            # Persist the IDBI unlock password (the Customer ID) once it has
+            # been proven — later statements unlock even when the email text
+            # doesn't repeat it and no override was configured manually.
+            try:
+                await set_override(db, person_id, account_id, password=working_password)
+                await db.commit()
+            except Exception:
+                logger.exception(
+                    "email_ingest: could not persist IDBI statement password (non-fatal)"
+                )
+
         await _note(
             status="parsed",
             inserted=inserted,
@@ -834,8 +916,15 @@ async def _process_statement_attachment(
 
     if last_error is not None:
         logger.info("email_ingest: statement parse failed for '%s': %s", filename, last_error)
-        await _note(status="failed", error=str(last_error)[:500])
-        return "error", 0, last4, str(last_error)[:500]
+        message = str(last_error)
+        if bank == "idbi" and "No parser matched" in message:
+            message = (
+                "IDBI Bank statements are locked with your Customer ID. Add your "
+                "Customer ID as the statement password override for this account "
+                "(Settings → Statement Unlock), then run Reconcile."
+            )
+        await _note(status="failed", error=message[:500])
+        return "error", 0, last4, message[:500]
 
     logger.info(
         "email_ingest: no unlock data for person_id=%s bank=%s — statement skipped (set DOB in Settings)",
@@ -1032,7 +1121,8 @@ async def process_message(
             bank = _bank_from_sender(sender)
             for filename, content in statement_attachments:
                 att_status, att_inserted, att_last4, att_err = await _process_statement_attachment(
-                    db, msg_id, sender, subject, filename, content, person_id
+                    db, msg_id, sender, subject, filename, content, person_id,
+                    email_text=plain_text,
                 )
                 if att_inserted > 0:
                     status = att_status
@@ -1232,6 +1322,7 @@ async def _reconcile_message_inner(
         sender = subject = ""
 
     received_at = received_at_fallback
+    plain_text = _extract_plain_text(raw)
 
     if _is_bill_notification_sender(sender):
         status = await _process_bill_notification(db, raw, sender, subject, received_at, person_id)
@@ -1260,6 +1351,7 @@ async def _reconcile_message_inner(
         for filename, content in statement_attachments:
             att_status, att_inserted, att_last4, err = await _process_statement_attachment(
                 db, msg_id, sender, subject, filename, content, person_id,
+                email_text=plain_text,
             )
             if att_inserted > 0:
                 status = att_status

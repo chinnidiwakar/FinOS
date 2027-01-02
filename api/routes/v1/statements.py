@@ -52,7 +52,7 @@ async def _password_candidates(db, person_id, holding, typed: str | None) -> lis
     """
     from api.models.persons import Person
     from api.repos.statement_secrets import get_dob, get_override
-    from api.services.statement_password import candidate_passwords
+    from api.services.statement_password import candidate_passwords, holding_password_extras
 
     meta = holding.metadata_ or {}
     last4 = str(meta.get("last4") or "").strip()
@@ -64,6 +64,7 @@ async def _password_candidates(db, person_id, holding, typed: str | None) -> lis
     override = await get_override(db, person_id, holding.id)
     person = await db.get(Person, person_id)
     person_name = person.name if person else ""
+    bank = _bank_key_for_holding(holding)
 
     ordered: list[str | None] = []
     seen: set[str] = set()
@@ -75,11 +76,12 @@ async def _password_candidates(db, person_id, holding, typed: str | None) -> lis
 
     add(typed)
     for pw in candidate_passwords(
-        bank=_bank_key_for_holding(holding),
+        bank=bank,
         person_name=person_name,
         dob=dob,
         last4=last4,
         override=override,
+        extras=holding_password_extras(bank, meta),
     ):
         add(pw)
 
@@ -205,10 +207,16 @@ async def upload_statement(
 
             encrypted = suffix == ".pdf" and _is_encrypted(tmp_path)
             if encrypted:
+                bank_key = _bank_key_for_holding(holding)
+                bank_hint = (
+                    " IDBI Bank statements use your Customer ID as the password."
+                    if bank_key == "idbi" else ""
+                )
                 message = (
                     f"'{file.filename}' is password-protected and couldn't be unlocked. "
                     "Set your date of birth in Settings (and make sure the account's "
                     "last-4 is correct), or type the password on the upload form."
+                    + bank_hint
                 )
                 await vault.update_document_outcome(db, doc, status="failed", error=message[:500])
                 raise HTTPException(status_code=422, detail=message)
@@ -229,6 +237,18 @@ async def upload_statement(
         except ValueError as e:
             await vault.update_document_outcome(db, doc, status="failed", error=str(e)[:500])
             raise HTTPException(status_code=422, detail=str(e))
+
+        # Learn the working unlock password for IDBI (Customer ID is not
+        # derivable) so future email statements unlock automatically.
+        if working_password and _bank_key_for_holding(holding) == "idbi":
+            try:
+                from api.repos.statement_secrets import get_override, set_override
+                existing = await get_override(db, person_id, holding.id)
+                if existing.get("password") != working_password:
+                    await set_override(db, person_id, holding.id, password=working_password)
+                    await db.commit()
+            except Exception:
+                logger.exception("statements: could not persist IDBI statement password (non-fatal)")
 
         period: str | None = None
         try:

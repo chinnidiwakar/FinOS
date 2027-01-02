@@ -111,9 +111,9 @@ async def test_csv_attachment_routes_to_statement_path_not_txn_alert(db_session,
     statement_calls = []
     txn_alert_calls = []
 
-    async def fake_process_statement_attachment(db, msg_id, sender, subject, filename, content, person_id):
+    async def fake_process_statement_attachment(db, msg_id, sender, subject, filename, content, person_id, email_text=None):
         statement_calls.append(filename)
-        return "inserted", 3, "1234"
+        return "inserted", 3, "1234", None
 
     async def fake_process_txn_alert(*args, **kwargs):
         txn_alert_calls.append(args)
@@ -140,9 +140,9 @@ async def test_xlsx_attachment_routes_to_statement_path_not_txn_alert(db_session
 
     statement_calls = []
 
-    async def fake_process_statement_attachment(db, msg_id, sender, subject, filename, content, person_id):
+    async def fake_process_statement_attachment(db, msg_id, sender, subject, filename, content, person_id, email_text=None):
         statement_calls.append(filename)
-        return "inserted", 1, "1234"
+        return "inserted", 1, "1234", None
 
     async def fake_process_txn_alert(*args, **kwargs):
         raise AssertionError("txn-alert path should not run for a statement attachment")

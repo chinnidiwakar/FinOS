@@ -17,6 +17,7 @@
 | Axis savings (relationship/One Glance statement) | PDF (password-protected) | `axis_relationship_statement_pdf.py` | `name[:4].upper()+DDMM` (same scheme as Axis CC) |
 | CAMS / KFintech CAS | PDF (password user-defined) | `cams_cas_pdf.py` — **holdings snapshot, not transactions** | user-defined |
 | HDFC PPF | PDF, no password (Net Banking) | `hdfc_ppf_pdf.py` — **holdings snapshot, not transactions** | — |
+| IDBI Bank savings | PDF (password-protected) | `idbi_savings_pdf.py` | **Customer ID** (8-digit CIF) — from email body/subject or holding metadata, or learned as the holding override after a first successful unlock |
 
 ### Kotak savings quirks
 - Use `page.extract_table()`, not plain `extract_text()` — the real grid lines
@@ -85,6 +86,24 @@
   and ends at "Closing Balance" (before the Deposits/Credit Cards sections
   that follow in the same combined PDF). Page-footer lines ("Page 3 of 7")
   are filtered out so they don't get appended as narration noise.
+
+### IDBI savings quirks
+- Password = the 8-digit **Customer ID (CIF)** — not derivable from
+  name/DOB/last4. `statement_password.candidate_passwords(..., extras=...)`
+  receives it from `email_ingest._statement_extra_passwords`: holding metadata
+  (`customer_id` / `cif`), labelled ids in the email body/subject
+  ("Customer ID: …", "CIF No. …") and unlabelled 8-digit tokens (IDBI email
+  bodies often state the Customer ID). On a successful unlock it is persisted
+  as that holding's password override so later statements unlock even when the
+  email omits it. If nothing matches, the Activity error tells the user to set
+  the Customer ID as the statement password override (Settings → Statement
+  Unlock) instead of the raw "No parser matched".
+- Email attachments follow `I_<DDMMYYYY>_<branch>_<seq>_<last6>.PDF`; the
+  trailing 6-digit token supplies last4 (IDBI senders only), so a person with
+  multiple IDBI savings accounts resolves to the right one.
+- Detector accepts both the current "Statement of Transaction …" wording and
+  variant layouts exposing the Date/Particulars/Withdrawals/Deposits/Balance
+  table; transaction dates accept `DD-MM-YYYY` and `DD/MM/YYYY`.
 
 ### HDFC PPF quirks
 - Same 7-column "Statement of account" table layout as `hdfc_savings_txt.py`'s

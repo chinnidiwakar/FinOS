@@ -22,11 +22,16 @@ APScheduler job (every 5 min, registered in `api/main.py` lifespan)
 **Statement PDF attachments (implemented):** if a message has a `.pdf` attachment,
 `_extract_attachments(raw)` pulls bytes directly from the RFC822 message (no extra API call needed
 since `get_raw()` returns the full message). `_process_statement_attachment()` derives the bank from
-the sender domain, extracts `last4` from subject/filename, loads DOB + per-holding override from the
-vault (`api/repos/statement_secrets`), generates candidate passwords via
-`api/services/statement_password.candidate_passwords()`, and delegates to
-`api/services/statement_ingest.ingest_statement_bytes()` which tries each password until a parser
-matches. Both transaction rows and the bill record are written atomically.
+the sender domain, extracts `last4` from subject/filename (IDBI filenames ending `_<last6>.PDF` also
+supply last4 for IDBI senders only), loads DOB + per-holding override from the vault
+(`api/repos/statement_secrets`), generates candidate passwords via
+`api/services/statement_password.candidate_passwords()` (plus `extras` — non-derivable identifiers
+such as an IDBI Customer ID harvested from the message body/subject or holding metadata), and
+delegates to `api/services/statement_ingest.ingest_statement_bytes()` which tries each password
+until a parser matches. Both transaction rows and the bill record are written atomically. When IDBI
+unlocks, the working password is persisted as that holding's override so later statements unlock
+even without it in the email; an unresolved IDBI unlock records an actionable "set your Customer ID
+as the statement password override" error instead of the raw candidate-count message.
 No attachment → falls through to the existing `_process_txn_alert()` path.
 
 **Bill notification emails (implemented):** checked *first*, before the

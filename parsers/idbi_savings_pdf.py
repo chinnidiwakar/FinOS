@@ -1,8 +1,15 @@
 """
 IDBI Bank Savings Account PDF statement parser.
 
-Password: IDBI Customer ID (set as a per-holding password override in
-Settings -> Statement Unlock, same as HDFC Combined Statement).
+Password: IDBI e-statements are locked with the 8-digit Customer ID (CIF).
+That identifier isn't derivable from name/DOB — it's supplied by the email body /
+holding metadata (`extras`), a per-holding password override set in
+Settings -> Statement Unlock, or is learned and persisted after a first successful
+unlock (see api/services/statement_password.py + api/services/email_ingest.py).
+
+The detector is deliberately tolerant of IDBI's statement wording variants:
+"Statement of Transaction …" (current) plus older layouts that only expose the
+Date/Particulars/Withdrawals/Deposits/Balance transaction table.
 """
 
 from __future__ import annotations
@@ -18,7 +25,7 @@ from parsers.base import BaseParser, ParsedTxn
 from parsers.reference import extract_reference_value
 
 _TXN_LINE_RE = re.compile(
-    r"^(\d{2}-\d{2}-\d{4})\s+"
+    r"^(\d{1,2}[-/]\d{1,2}[-/]\d{4})\s+"
     r"(.+?)\s+"
     r"([\d,]+\.\d{2})\s+"
     r"([\d,]+\.\d{2})\s+"
@@ -26,10 +33,13 @@ _TXN_LINE_RE = re.compile(
     re.I,
 )
 _CLOSING_RE = re.compile(
-    r"Balance\s+as\s+on\s+(\d{2}-\d{2}-\d{4})\s+INR\s+([\d,]+\.\d{2})\s*(Cr|Dr)?",
+    r"Balance\s+as\s+on\s+(\d{1,2}[-/]\d{1,2}[-/]\d{4})\s+INR\s+([\d,]+\.\d{2})\s*(Cr|Dr)?",
     re.I,
 )
-_HEADER_RE = re.compile(r"^\s*Date\s+Particulars\s+Chq\.\s*no\s+Withdrawals\s+Deposits\s+Balance", re.I)
+_HEADER_RE = re.compile(
+    r"^\s*(?:Value\s+)?Date\s+Particulars\b.*?\bWithdrawals\b.*?\bDeposits\b.*?\bBalance\b",
+    re.I,
+)
 
 
 def _dec(s: str) -> Decimal:
@@ -37,10 +47,13 @@ def _dec(s: str) -> Decimal:
 
 
 def _parse_date(s: str) -> date | None:
-    try:
-        return datetime.strptime(s.strip(), "%d-%m-%Y").date()
-    except ValueError:
-        return None
+    cleaned = s.strip().replace("/", "-")
+    for fmt in ("%d-%m-%Y", "%d-%m-%y"):
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _signed_balance(amount: Decimal, marker: str | None) -> Decimal:
@@ -128,7 +141,19 @@ class IdbiSavingsPDFParser(BaseParser):
                 if not pdf.pages:
                     return False
                 text = (pdf.pages[0].extract_text(layout=True) or pdf.pages[0].extract_text() or "").lower()
-                return ("ibkl" in text or "idbi" in text) and "statement of transaction" in text
+                if not ("ibkl" in text or "idbi" in text):
+                    return False
+                if "statement of transaction" in text:
+                    return True
+                # Older/variant layouts: IDBI-branded account statement exposing
+                # the transaction table columns without the exact intro phrase.
+                return (
+                    ("statement" in text or "account" in text)
+                    and "particulars" in text
+                    and "withdrawals" in text
+                    and "deposits" in text
+                    and "balance" in text
+                )
         except Exception:
             return False
 

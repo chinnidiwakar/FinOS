@@ -203,12 +203,15 @@ async def ingest_statement_bytes(
     source: str = "email",
     source_ref: str | None = None,
     run_categorization: bool = True,
-) -> tuple[int, int]:
+    return_password: bool = False,
+) -> tuple[int, int] | tuple[int, int, str | None]:
     """
     Email attachment path: write `content` to a temp file, try each candidate
     password in order until a parser matches, then delegate to the shared core.
 
-    Returns (inserted, skipped).
+    Returns (inserted, skipped) — or (inserted, skipped, working_password) when
+    `return_password=True` (callers persist a learned non-derivable password such
+    as the IDBI Customer ID as a holding override).
     Raises ValueError if no parser/password combination succeeds.
     """
     suffix = Path(filename).suffix or ".pdf"
@@ -240,11 +243,14 @@ async def ingest_statement_bytes(
             type(parser).__name__, filename, "****" if working_password else "none",
         )
         try:
-            return await _run_ingest(
+            inserted, skipped = await _run_ingest(
                 db, parser, tmp_path, holding_id, person_id,
                 source=source, source_ref=source_ref,
                 run_categorization=run_categorization,
             )
+            if return_password:
+                return inserted, skipped, working_password
+            return inserted, skipped
         except ValueError:
             raise
         except Exception as exc:

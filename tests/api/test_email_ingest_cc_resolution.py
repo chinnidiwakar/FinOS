@@ -187,15 +187,15 @@ async def test_no_last4_statement_falls_through_to_correct_account(
     """
     person, cc, savings = person_with_hdfc_cc_and_savings
 
-    async def fake_ingest(db, *, holding_id, person_id, filename, content, candidate_passwords, source, source_ref):
+    async def fake_ingest(db, *, holding_id, person_id, filename, content, candidate_passwords, source, source_ref, return_password=False):
         if holding_id == cc.id:
             raise ValueError(f"No parser matched '{filename}' with {len(candidate_passwords)} candidate password(s)")
         assert holding_id == savings.id
-        return 4, 0
+        return (4, 0, "derived-pw") if return_password else (4, 0)
 
     monkeypatch.setattr("api.services.statement_ingest.ingest_statement_bytes", fake_ingest)
 
-    status, inserted, last4 = await _process_statement_attachment(
+    status, inserted, last4, _err = await _process_statement_attachment(
         db_session,
         msg_id="msg1",
         sender="HDFC Bank Smart Statement <hdfcbanksmartstatement@hdfcbank.bank.in>",
@@ -215,12 +215,12 @@ async def test_no_last4_statement_returns_error_when_all_candidates_fail(
 ):
     person, cc, savings = person_with_hdfc_cc_and_savings
 
-    async def fake_ingest(db, *, holding_id, person_id, filename, content, candidate_passwords, source, source_ref):
+    async def fake_ingest(db, *, holding_id, person_id, filename, content, candidate_passwords, source, source_ref, return_password=False):
         raise ValueError(f"No parser matched '{filename}' with {len(candidate_passwords)} candidate password(s)")
 
     monkeypatch.setattr("api.services.statement_ingest.ingest_statement_bytes", fake_ingest)
 
-    status, inserted, last4 = await _process_statement_attachment(
+    status, inserted, last4, _err = await _process_statement_attachment(
         db_session,
         msg_id="msg2",
         sender="HDFC Bank Smart Statement <hdfcbanksmartstatement@hdfcbank.bank.in>",

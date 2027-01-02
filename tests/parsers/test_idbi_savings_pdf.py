@@ -42,3 +42,53 @@ def test_idbi_preserves_dr_overdraft_balance_sign():
     ])
     assert len(txns) == 1
     assert txns[0].balance == Decimal("-100.00")
+
+
+def test_idbi_slash_dates_and_chq_less_header_still_parse():
+    txns = _extract_txns_from_lines([
+        "Date Particulars Withdrawals Deposits Balance",
+        "01/10/2026 UPI/627444349965/CRED 1,000.00 0.00 9,000.00 Cr",
+        "Balance as on 31/10/2026 INR 9,000.00 Cr",
+    ])
+    assert len(txns) == 1
+    assert txns[0].txn_date == date(2026, 10, 1)
+    assert txns[0].amount == Decimal("-1000.00")
+
+
+def test_idbi_detect_accepts_variant_statement_wording(monkeypatch):
+    from pathlib import Path
+    from parsers.idbi_savings_pdf import IdbiSavingsPDFParser
+
+    class _Page:
+        def extract_text(self, layout=False):
+            return (
+                "IDBI BANK LTD\nAccount Statement\n"
+                "Date Particulars Withdrawals Deposits Balance\n"
+            )
+
+    class _Pdf:
+        pages = [_Page()]
+
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr("parsers.idbi_savings_pdf.pdfplumber.open", lambda *a, **k: _Pdf())
+    assert IdbiSavingsPDFParser.detect(Path("statement.pdf"))
+
+
+def test_idbi_detect_rejects_non_idbi_statement(monkeypatch):
+    from pathlib import Path
+    from parsers.idbi_savings_pdf import IdbiSavingsPDFParser
+
+    class _Page:
+        def extract_text(self, layout=False):
+            return "HDFC Bank Statement\nDate Particulars Withdrawals Deposits Balance\n"
+
+    class _Pdf:
+        pages = [_Page()]
+
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr("parsers.idbi_savings_pdf.pdfplumber.open", lambda *a, **k: _Pdf())
+    assert not IdbiSavingsPDFParser.detect(Path("statement.pdf"))
