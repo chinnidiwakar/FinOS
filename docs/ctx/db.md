@@ -77,6 +77,12 @@
 - `retirement_plans.return_volatility_pct Numeric(6,3) NOT NULL DEFAULT 12.000` — annual return volatility saved alongside the FIRE plan (`GET/PUT /v1/retirement/plan`).
 - `POST /v1/reports/monte-carlo` — stateless seeded simulation (`plan`, `simulations` 100–5000 default 2000, `seed` default 42) using annual log-normal returns; returns success probability, P10–P90 corpus bands by age, probability of reaching the FIRE target, median years corpus lasts and `assumptions_note` (`api/services/monte_carlo.py`). No extra table.
 
+## IDBI SMS + recurring income (migration 0049)
+- `recurring_series.direction` — `'expense'` (default, existing rows) or `'income'` (recurring credits). Exposed on `RecurringSeriesRead` (`GET /v1/recurring`).
+- `api/services/recurring.py::detect_recurring` now scans both outflows and eligible credits (`txn_type` not in transfer/cc_payment/investment/refund, `nature IS NULL`). Credits are keyed by `income_series_key` (income keyword → merchant → bank+last4 → description fallback) and persisted with `direction='income'`. Income series are **never** materialized as subscription bills (`materialize_recurring_bills` filters `direction == 'expense'`) and are excluded from `/v1/recurring/price-changes`.
+- `sms_sender_rules` seeded with `idbibk` / `IDBI Bank` / `bank` for every existing person (matches `DEFAULT_SMS_SENDER_RULES` in `api/repos/sms_sender_rules.py`).
+- `parsers/sms_parser.py::_parse_idbi` handles IDBI savings alerts: `NN`-prefixed 5+ digit account masks (trailing 4 used for resolution), `credited|debited for INR …`, channel narration (`Net Banking|UPI|…` → no merchant), `Bal INR …` post-transaction balance, and year-less `as of DD MON HH:MM hrs.` dates inferred from `received_at` (rolling back a year across Dec→Jan). The generic fallback's account-mask regex now accepts any digit run ≥ 4 and takes its trailing 4.
+
 ## Counterparty money ("not my money")
 - `counterparties` (id, person_id, name, relationship) — one row per friend/sibling/colleague.
 - Balance sides: `lending`/`reimbursement` are receivable (`owed_to_you = Σ(-amount)`);

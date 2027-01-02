@@ -14,6 +14,7 @@ DEFAULT_SMS_SENDER_RULES: list[tuple[str, str, str]] = [
     ("axisbk", "Axis Bank", "bank"),
     ("icicibk", "ICICI Bank", "bank"),
     ("kotakb", "Kotak Mahindra Bank", "bank"),
+    ("idbibk", "IDBI Bank", "bank"),
     ("pluxee", "Pluxee", "wallet"),
     ("juspay", "Amazon Pay", "wallet"),
     ("airbnk", "Airtel", "wallet"),

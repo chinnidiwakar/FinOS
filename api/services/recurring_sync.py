@@ -10,8 +10,12 @@ Glues detection (api/services/recurring.detect_recurring) to persistence
 
 Tier → status mapping (for detector-managed rows only; user verdicts are sticky):
 
-    high / medium   → 'active'      (surfaced; eligible for bill materialization)
+    high / medium   → 'active'      (surfaced; expense series eligible for bill materialization)
     uncertain       → 'candidate'   (held back from analytics until adjudicated)
+
+Detection covers outgoing payments (direction="expense") and recurring credits
+such as salary/pension/rent received (direction="income"); income series are
+persisted and surfaced but never materialized as subscription bills.
 
 LLM adjudication of candidates:
 
@@ -53,6 +57,7 @@ async def _persist_detections(db: AsyncSession, person_id: UUID) -> list[Recurri
             person_id=person_id,
             merchant_key=r.merchant_key,
             merchant_label=r.merchant,
+            direction=r.direction,
             kind=r.kind,
             cadence=r.cadence,
             confidence=r.confidence,
@@ -78,16 +83,19 @@ def _build_adjudication_prompt(candidates: list[RecurringSeries]) -> str:
     for c in candidates:
         gap = f"{c.median_gap_days}d" if c.median_gap_days is not None else "?"
         lines.append(
-            f"{c.id} | merchant=\"{c.merchant_label}\" | seen {c.occurrences}x "
+            f"{c.id} | direction={c.direction} | merchant=\"{c.merchant_label}\" | seen {c.occurrences}x "
             f"over {c.months_seen} months | typical ₹{float(c.typical_amount):.0f}"
             f"{' (amount varies)' if c.amount_varies else ''} | median gap {gap}"
         )
     txn_block = "\n".join(lines)
-    return f"""You are auditing candidate RECURRING payments from Indian bank data.
-A recurring payment is a subscription, utility/telecom bill, rent, insurance
-premium, loan EMI, or investment SIP — something that repeats on a schedule.
-One-off payments to individuals, shops, or merchants are NOT recurring even if
-they appear a few times.
+    return f"""You are auditing candidate RECURRING transactions from Indian bank data.
+A candidate is either an outgoing payment (subscription, utility/telecom bill,
+rent, insurance premium, loan EMI, investment SIP) or an incoming credit
+(salary, pension, rent received, interest, dividend) — something that repeats on
+a schedule. One-off payments or transfers to individuals are NOT recurring even
+if they appear a few times. Treat direction=income candidates as recurring income
+when the cadence is stable (use categories like Salary, Rent Received,
+Interest Income, Dividend Income).
 
 For EACH candidate below, decide:
   - verdict: "recurring", "one_off", or "unsure"

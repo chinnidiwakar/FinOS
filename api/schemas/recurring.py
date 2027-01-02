@@ -13,6 +13,7 @@ class RecurringSeriesRead(BaseModel):
 
     id: UUID
     merchant_label: str
+    direction: str = "expense"  # expense | income (recurring credit: salary, pension, rent)
     kind: str
     cadence: str
     confidence: str            # high | medium | uncertain

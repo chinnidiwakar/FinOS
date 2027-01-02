@@ -35,6 +35,10 @@ class RecurringSeries(Base):
 
     merchant_key: Mapped[str] = mapped_column(String, nullable=False)    # canonical grouping key
     merchant_label: Mapped[str] = mapped_column(String, nullable=False)  # display name
+    # 'expense' (outgoing payment) | 'income' (recurring credit — salary, pension, rent received)
+    direction: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="expense", default="expense",
+    )
     kind: Mapped[str] = mapped_column(String, nullable=False)            # MANDATE | UPI | CARD | OTHER
     cadence: Mapped[str] = mapped_column(String, nullable=False)         # mandate|monthly|quarterly|annual|irregular
     confidence: Mapped[str] = mapped_column(String, nullable=False)      # high | medium | uncertain

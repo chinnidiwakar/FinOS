@@ -74,9 +74,11 @@ class PriceChangeAlert(_BaseModel):
 
 
 def detect_price_changes(series_rows, latest_by_key: dict[str, tuple[_Decimal, _date]]) -> list[PriceChangeAlert]:
-    """Pure helper: flag active/confirmed series whose latest charge rose >= 3% and >= ₹20."""
+    """Pure helper: flag active/confirmed expense series whose latest charge rose >= 3% and >= ₹20."""
     alerts: list[PriceChangeAlert] = []
     for s in series_rows:
+        if s.direction != "expense":  # income credits aren't bills whose price can rise
+            continue
         info = latest_by_key.get(s.merchant_key)
         if not info:
             continue
@@ -109,7 +111,10 @@ async def get_price_changes(person_id: PersonID, db: DB):
     from api.models.transactions import Transaction
     from api.services.recurring import series_key
 
-    live = await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
+    live = [
+        s for s in await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
+        if s.direction == "expense"
+    ]
     if not live:
         return []
     keys = {s.merchant_key for s in live}

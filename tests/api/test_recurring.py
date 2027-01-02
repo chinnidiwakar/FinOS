@@ -1,6 +1,12 @@
 """Unit tests for api/services/recurring.py — normalize_merchant + tier classifier."""
 
-from api.services.recurring import normalize_merchant, series_key, _classify, _cv
+from api.services.recurring import (
+    normalize_merchant,
+    series_key,
+    income_series_key,
+    _classify,
+    _cv,
+)
 from api.services.recurring_sync import _parse_adjudication
 
 
@@ -281,3 +287,96 @@ class TestCV:
 
     def test_high_variance(self):
         assert _cv([10.0, 1000.0, 5000.0]) > 1.0
+
+
+# ── income_series_key: grouping keys for recurring credits ───────────────────
+
+class TestIncomeSeriesKey:
+    def test_salary_keyword(self):
+        result = income_series_key("ACH CR SALARY ACME TECHNOLOGIES", None)
+        assert result is not None
+        kind, key, label = result
+        assert kind == "OTHER"
+        assert key == "salary"
+        assert label == "Salary"
+
+    def test_keyword_beats_merchant_clean(self):
+        # A categorizer-resolved merchant label must not split a salary series
+        # from rows whose descriptions are raw ("Salary" groups all of them).
+        result = income_series_key("NEFT CR SALARY ACME TECHNOLOGIES", "Acme Technologies")
+        assert result is not None
+        _, key, label = result
+        assert label == "Salary"
+        assert key == "salary"
+
+    def test_idbi_net_banking_credit_label_and_key(self):
+        # IDBI's salary SMS never says "salary": group by bank + account last4.
+        d = (
+            "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. "
+            "Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+        )
+        result = income_series_key(d, None)
+        assert result is not None
+        kind, key, label = result
+        assert kind == "OTHER"
+        assert label == "IDBI Bank credit ••6953"
+        assert key == "idbi bank credit 6953"
+
+    def test_same_bank_different_accounts_split(self):
+        d1 = "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. Bal INR 1.00"
+        d2 = "IDBI Bank A/c NN11111 credited for INR 42000.00 through Net Banking. Bal INR 1.00"
+        r1, r2 = income_series_key(d1, None), income_series_key(d2, None)
+        assert r1 is not None and r2 is not None
+        assert r1[1] != r2[1]
+
+    def test_merchant_clean_used_without_keyword(self):
+        result = income_series_key("NEFT CR-IFSC-PAYEE-REF", "Rajesh Kumar")
+        assert result is not None
+        kind, key, label = result
+        assert kind == "OTHER"
+        assert key == "rajesh kumar"
+        assert label == "Rajesh Kumar"
+
+    def test_pension_and_rent_received_keywords(self):
+        for text, expected in [
+            ("NEFT CR PENSION SBI PENSION", "Pension"),
+            ("UPI CR RENT RECEIVED from tenant", "Rent Received"),
+        ]:
+            result = income_series_key(text, None)
+            assert result is not None
+            assert result[2] == expected
+
+    def test_unknown_format_falls_back_to_description(self):
+        result = income_series_key("CREDIT FROM SOME SOURCE 991001", None)
+        assert result is not None
+        assert result[2]
+        assert result[1]
+
+
+# ── Price-change alerts ignore recurring income ──────────────────────────────
+
+def test_price_changes_skip_income_series():
+    import uuid
+    from decimal import Decimal as D
+
+    from api.models.recurring import ACTIVE, RecurringSeries
+    from api.routes.v1.recurring import detect_price_changes
+
+    expense = RecurringSeries(
+        id=uuid.uuid4(), person_id=uuid.uuid4(), merchant_key="netflix",
+        merchant_label="Netflix", direction="expense", kind="CARD", cadence="monthly",
+        confidence="high", status=ACTIVE, typical_amount=D("500"), amount_varies=False,
+        occurrences=3, months_seen=3,
+    )
+    income = RecurringSeries(
+        id=uuid.uuid4(), person_id=expense.person_id, merchant_key="salary",
+        merchant_label="Salary", direction="income", kind="OTHER", cadence="monthly",
+        confidence="high", status=ACTIVE, typical_amount=D("100000"), amount_varies=False,
+        occurrences=3, months_seen=3,
+    )
+    from datetime import date
+    alerts = detect_price_changes(
+        [expense, income],
+        {"netflix": (D("600"), date(2026, 12, 1)), "salary": (D("120000"), date(2026, 12, 1))},
+    )
+    assert [a.merchant_label for a in alerts] == ["Netflix"]

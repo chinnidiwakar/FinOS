@@ -156,9 +156,10 @@ async def get_bills(kind: str | None = None, status: str | None = None) -> dict:
 
 
 async def get_recurring_series() -> dict:
-    """Detected recurring subscriptions/bills (Netflix, SIPs, etc.):
-    `active` (confirmed/auto-detected, currently live) and `candidates`
-    (awaiting user confirmation)."""
+    """Detected recurring series: `active` (confirmed/auto-detected, currently
+    live) and `candidates` (awaiting user confirmation). Each series carries
+    `direction` — "expense" for subscriptions/bills/SIPs and "income" for
+    recurring credits such as salary, pension or rent received."""
     return await _get("/recurring")
 
 

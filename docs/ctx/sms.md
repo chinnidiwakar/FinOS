@@ -33,9 +33,23 @@ Android SMSReceiver → OTP filter → SMSWorker → `POST /v1/ingest/sms` (X-AP
 - Kotak holdings don't exist in DB yet → returns `unresolved_account`
 
 ## Parser (`parsers/sms_parser.py`)
-Primary hand-written patterns: HDFC CC/savings, Axis CC/savings, Kotak savings.
-Fallback: axios `data/sms-ref-data/rules.json` (240+ patterns, loaded lazily, absent = disabled).
+Primary hand-written patterns: HDFC CC/savings, Axis CC/savings, Kotak savings,
+ICICI savings/CC, IDBI savings (`_parse_idbi`), plus the wallet parsers below.
+Fallback: axios `data/sms-ref-data/rules.json` (240+ patterns, loaded lazily, absent = disabled),
+then the strict generic fallback (past-tense verb + INR amount + account mask ≥ 4 digits, trailing 4 used).
 Reference extraction: `parsers/reference.py::extract_reference_value` — normalized uppercase, no punctuation.
+
+**IDBI Bank (`VM-IDBIBK-S`)** — salary/Net Banking credits such as
+`"IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."`
+- account mask is `NN` + 5 digits → last-4 `6953`, `account_kind="savings"`, `bank="idbi"`.
+- `as of DD MON HH:MM hrs.` has no year → inferred from `received_at`, rolling
+  back a year when the month is ahead of the receipt month (31-DEC alert on 01-JAN).
+- post-transaction balance from `Bal INR ...`; `through <channel>` narration is
+  a rail (Net Banking/UPI/NEFT/…) → `merchant=None`, anything else becomes the merchant.
+- informational IDBI notices (strike/downtime) return `None` → `skipped`.
+- The sender must be on the allowlist: default `sms_sender_rules` includes
+  `idbibk` (`api/repos/sms_sender_rules.py` + migration 0049 seeds existing persons);
+  Android only forwards senders present in `GET /v1/ingest/sms/senders`.
 
 **CC payment-received acks are parsed, not skipped** (`_parse_hdfc` pattern 3,
 `_parse_axis` pattern 2) — needed because payments routed through a third-party

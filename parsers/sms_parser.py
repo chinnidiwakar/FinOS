@@ -8,6 +8,9 @@ Supported banks (from actual SMS samples):
   HDFC  (sender contains HDFCBK) — CC card 3410, savings account 2087
   Axis  (sender contains AXISBK) — CC cards 5184/5110/1689, savings 0129
   Kotak (sender contains KOTAKB) — savings account 3703
+  ICICI (sender contains ICICIBK) — savings + CC
+  IDBI  (sender contains IDBIBK) — savings account (NN-prefixed 5-digit mask);
+        salary/Net Banking credits carry no year in "as of 03 DEC 18:49 hrs."
 
 Supported wallets (from actual SMS samples, account_kind="wallet"):
   Pluxee     (sender contains PLUXEE) — meal wallet credit + card-spend debit
@@ -87,6 +90,8 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_kotak(raw, received_at)
     elif "icicibk" in s or "icici" in s:
         result = _parse_icici(raw, received_at)
+    elif "idbi" in s:
+        result = _parse_idbi(raw, received_at)
     elif "pluxee" in s:
         result = _parse_pluxee(raw, received_at)
     elif "juspay" in s:
@@ -104,6 +109,8 @@ def parse_sms(raw: str, sender: str, received_at: datetime) -> ParsedSMS | None:
         result = _parse_yes(raw, received_at)
     if result is None and "federal bank" in raw.lower() and "one credit card" in raw.lower():
         result = _parse_federal_onecard(raw, received_at)
+    if result is None and "idbi bank" in raw.lower():
+        result = _parse_idbi(raw, received_at)
 
     return (
         result
@@ -667,6 +674,98 @@ def _parse_icici(raw: str, received_at: datetime) -> ParsedSMS | None:
             )
 
     return None
+
+
+# ── IDBI Bank ─────────────────────────────────────────────────────────────────
+
+# Real samples (sender VM-IDBIBK-S) — salary credits:
+#   "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking.
+#    Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+#   "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking.
+#    Bal INR 85068.63 (incl. of chq in clg) as of 02 JAN 13:57 hrs."
+#
+# Distinctive quirks handled here:
+#   - The account mask is "NN" + 5 digits (not the usual "XX" + last 4) — the
+#     trailing 4 digits are the last-4 used for account resolution.
+#   - "as of 03 DEC 18:49 hrs." has no year — inferred from received_at, rolling
+#     back a year when the month is ahead of the receipt month (e.g. a 31-DEC
+#     alert received on 01-JAN).
+#   - The post-transaction balance is "Bal INR ...", not "Avl/Available Bal".
+
+# "through <channel>" values that describe the rail, not a counterparty.
+_IDBI_CHANNELS = {
+    "net banking", "internet banking", "mobile banking", "upi", "neft", "imps",
+    "rtgs", "atm", "atm wdl", "cash", "cheque", "chq", "branch", "ecs", "nach",
+    "standing instruction", "si", "auto sweep",
+}
+
+
+def _parse_idbi(raw: str, received_at: datetime) -> ParsedSMS | None:
+    t = _normalize(raw)
+
+    m = re.search(
+        r"\bIDBI\s+Bank\s+A/?c\s+(?:no\.?\s*)?([A-Za-z*]{0,4}\d{2,})\s+"
+        r"(credited|debited)\s+(?:for|with)\s+(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    if not m:
+        return None
+
+    acct_digits = re.sub(r"\D", "", m[1])
+    if len(acct_digits) < 4:
+        return None
+    amount = _amt(m[3])
+    if not amount or amount <= 0:
+        return None
+
+    direction = "credit" if m[2].lower() == "credited" else "debit"
+
+    # Counterparty / narration after "through" — a bare channel name ("Net
+    # Banking", "UPI", "NEFT", ...) is not a merchant, so leave it None.
+    merchant = None
+    nm = re.search(
+        r"\bthrough\s+(.+?)(?:\.?\s*\b(?:Bal(?:ance)?|Available|as\s+of)\b|\s*\.\s*$|\s*$)",
+        t, re.I,
+    )
+    if nm:
+        narration = nm[1].strip(" .")
+        if narration and narration.lower() not in _IDBI_CHANNELS:
+            merchant = narration
+
+    bal_m = re.search(
+        r"\bBal(?:ance)?\s*(?:is|:)?\s*(?:INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)",
+        t, re.I,
+    )
+    available_balance = _amt(bal_m[1]) if bal_m else None
+
+    txn_date = received_at.date()
+    dm = re.search(r"\bas\s+of\s+(\d{1,2})\s+([A-Za-z]{3})(?:,?\s+(\d{4}))?\b", t, re.I)
+    if dm and dm[2].upper() in _MONTH_ABB:
+        day, month = int(dm[1]), _MONTH_ABB[dm[2].upper()]
+        if dm[3]:
+            year = int(dm[3])
+        else:
+            year = received_at.year
+            if month > received_at.month:
+                year -= 1
+        try:
+            txn_date = date(year, month, day)
+        except ValueError:
+            pass
+
+    return ParsedSMS(
+        amount=amount,
+        txn_type=_classify(merchant, t),
+        direction=direction,
+        txn_date=txn_date,
+        account_last4=acct_digits[-4:],
+        account_kind="savings",
+        bank="idbi",
+        merchant=merchant,
+        txn_ref=extract_reference_value(t),
+        description_raw=raw,
+        available_balance=available_balance,
+    )
 
 
 # ── CC statement-generated SMS (bill reminders, not transactions) ─────────────
@@ -1375,12 +1474,15 @@ def _parse_generic(raw: str, sender: str, received_at: datetime) -> ParsedSMS | 
     if not amount or amount <= 0:
         return None
 
-    last4_m = re.search(r"(?:A/?c|acct|account|card)\b[^0-9]{0,24}?(\d{4})\b", t, re.I)
-    if not last4_m:
-        last4_m = re.search(r"\b[X*]{1,2}(\d{4})\b", t)
-    if not last4_m:
+    # Account masks come in many widths (XX1234, NN26953, XX390129, …): grab the
+    # full digit run and take its trailing 4, instead of requiring exactly 4.
+    last4_m = re.search(r"(?:A/?c|acct|account|card)\b[^0-9]{0,24}?(\d{4,})\b", t, re.I)
+    last4 = last4_m.group(1)[-4:] if last4_m else None
+    if last4 is None:
+        masked_m = re.search(r"\b[X*]{1,2}(\d{4})\b", t)
+        last4 = masked_m.group(1) if masked_m else None
+    if last4 is None:
         return None
-    last4 = last4_m.group(1)
 
     is_cc = bool(re.search(r"\bcredit\s*card\b|\bcard\b", t, re.I)) and not re.search(
         r"\bA/?c\b|\baccount\b", t, re.I

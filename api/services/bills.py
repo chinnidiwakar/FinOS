@@ -122,6 +122,8 @@ async def _supersede_and_expire_recurring_bills(
     dismissed_count = 0
 
     for s in all_series:
+        if s.direction != "expense":  # income series never materialize bills
+            continue
         source_ref = f"{s.kind}:{s.merchant_key}"
         open_bills = await _open_recurring_bills_for_ref(db, person_id, source_ref)
         if not open_bills:
@@ -161,7 +163,7 @@ async def materialize_recurring_bills(db: AsyncSession, person_id: UUID) -> int:
     all_series = await list_series(db, person_id)
     dismissed_count = await _supersede_and_expire_recurring_bills(db, person_id, all_series)
 
-    series = [s for s in all_series if s.status in LIVE_STATUSES]
+    series = [s for s in all_series if s.status in LIVE_STATUSES and s.direction == "expense"]
 
     created = 0
     for s in series:
@@ -512,7 +514,10 @@ ANOMALY_THRESHOLD = 0.25  # flag a bill >25% above its trailing average
 
 async def _amount_anomalies(db: AsyncSession, person_id: UUID, open_bills: list[Bill]) -> list[tuple[Bill, Decimal]]:
     """Open bills whose amount_due is >ANOMALY_THRESHOLD above their trailing average. Returns (bill, pct_over)."""
-    series = await list_series(db, person_id, statuses=list(LIVE_STATUSES))
+    series = [
+        s for s in await list_series(db, person_id, statuses=list(LIVE_STATUSES))
+        if s.direction == "expense"
+    ]
     typical_by_ref = {f"{s.kind}:{s.merchant_key}": Decimal(str(s.typical_amount)) for s in series}
 
     anomalies: list[tuple[Bill, Decimal]] = []

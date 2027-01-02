@@ -1,12 +1,14 @@
 """
-Recurring transaction detection.
+Recurring transaction detection — outgoing payments AND recurring income.
 
 normalize_merchant: shared description→merchant-key normalizer (Python, not SQL)
   — collapses embedded newlines first, then format-aware extraction.
   Used by both the /recurring endpoint and the /spend/breakdown?group_by=merchant endpoint.
 
-detect_recurring: loads expense rows for a person, scores cadence+amount-stability,
-  returns only real recurring hits with enriched metadata.
+detect_recurring: loads outgoing and incoming rows for a person, scores
+  cadence+amount-stability, returns only real recurring hits with enriched
+  metadata. Expenses are keyed by series_key (merchant key); credits (salary,
+  pension, rent received, interest, …) are keyed by income_series_key.
 """
 from __future__ import annotations
 
@@ -22,6 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.models.transactions import Transaction, TxnType
 
 _EXCLUDED = [TxnType.transfer, TxnType.cc_payment, TxnType.investment]
+# Credits that aren't income: moving your own money between accounts or getting
+# a refund back is not recurring income (same definition spend analytics uses).
+_INCOME_EXCLUDED = [*_EXCLUDED, TxnType.refund]
 
 
 # ── Merchant-key normalization ────────────────────────────────────────────────
@@ -181,6 +186,83 @@ def series_key(description_raw: str, merchant_clean: str | None = None) -> tuple
     return (kind, key, label)
 
 
+# ── Income series keying ──────────────────────────────────────────────────────
+
+# Stable, human-meaningful labels for credits whose description names an income
+# type directly ("ACH CR SALARY ACME TECHNOLOGIES" / "NEFT ... PENSION").
+# Checked BEFORE merchant_clean so every salary credit groups under one key
+# even when some sources resolved a clean merchant name and others didn't.
+_INCOME_KEYWORDS: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b(?:salary|sal\s+cr|payroll|wages)\b", re.I), "Salary"),
+    (re.compile(r"\bpension\b", re.I), "Pension"),
+    (re.compile(r"\binterest\s+(?:credit|paid|cr)\b|\bcredit\s+interest\b", re.I), "Interest"),
+    (re.compile(r"\bdividend\b", re.I), "Dividend"),
+    (re.compile(r"\brent\s+(?:received|credit|cr)\b", re.I), "Rent Received"),
+)
+
+# Bank tokens used when a credit SMS/description names no income type — e.g.
+# IDBI's salary alert ("IDBI Bank A/c NN26953 credited for INR 84800.00 through
+# Net Banking.") never contains the word "salary".
+_INCOME_BANK_TOKENS: tuple[tuple[str, str], ...] = (
+    ("state bank", "SBI"), ("sbi", "SBI"), ("hdfc", "HDFC Bank"),
+    ("icici", "ICICI Bank"), ("idbi", "IDBI Bank"), ("axis", "Axis Bank"),
+    ("kotak", "Kotak Bank"), ("yes bank", "Yes Bank"), ("federal", "Federal Bank"),
+    ("indusind", "IndusInd Bank"), ("idfc", "IDFC Bank"), ("punjab national", "PNB"),
+)
+
+
+def income_series_key(
+    description_raw: str | None,
+    merchant_clean: str | None = None,
+) -> tuple[str, str, str] | None:
+    """
+    Return (kind, key, label) for grouping a recurring credit into a series,
+    or None if no usable label can be extracted.
+
+    Resolution order:
+      1. Explicit income keyword in the description → canonical label
+         ("Salary", "Pension", "Interest", "Dividend", "Rent Received").
+      2. Clean merchant name (when the categorizer/parser resolved one and it
+         is not a bare VPA handle).
+      3. Bank name + account last-4 derived from the alert text
+         ("IDBI Bank credit ••6953") — distinguishes credits from two accounts
+         at the same bank.
+      4. Expense-style description fallback (series_key).
+    """
+    d = re.sub(r"\s+", " ", description_raw or "").strip()
+
+    label: str | None = None
+    for pat, kw in _INCOME_KEYWORDS:
+        if pat.search(d):
+            label = kw
+            break
+
+    if label is None and merchant_clean and not _VPA_LABEL.match(merchant_clean.strip()):
+        mc = _clean_key(merchant_clean)
+        if mc and not _JUNK_LABEL.match(mc):
+            label = mc
+
+    if label is None:
+        lower = d.lower()
+        bank = next((name for needle, name in _INCOME_BANK_TOKENS if needle in lower), None)
+        if bank:
+            last4_m = re.search(
+                r"(?:A/?c|acct|account)\s*(?:no\.?\s*)?[A-Za-z*]{0,4}(\d{4,})\b", d, re.I,
+            )
+            last4 = last4_m.group(1)[-4:] if last4_m else None
+            label = f"{bank} credit ••{last4}" if last4 else f"{bank} credit"
+
+    if label is None:
+        sk = series_key(d, merchant_clean)
+        if sk is None:
+            return None
+        _, key, label = sk
+        return ("OTHER", key, label)
+
+    key = re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
+    return ("OTHER", key, label) if key else None
+
+
 # ── Periodicity scoring ───────────────────────────────────────────────────────
 
 @dataclass
@@ -198,6 +280,7 @@ class RecurringResult:
     last_seen: date
     median_gap_days: int | None
     next_expected: date | None
+    direction: str = "expense"  # 'expense' | 'income'
 
 
 def _cv(values: list[float]) -> float:
@@ -261,15 +344,23 @@ _MIN_MONTHS = 2
 async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringResult]:
     """
     Detect recurring series for a person across THREE confidence tiers
-    (high / medium / uncertain).
+    (high / medium / uncertain), for outgoing payments and incoming credits.
 
-    Loads all outflows — not just spend-category ones — so SIP/insurance
-    mandates (txn_type investment/transfer, normally excluded from spend) are
-    surfaced as the highest-confidence recurring signal. Non-mandate excluded
-    rows (plain transfers, CC payments) are still skipped. Spend analytics is
-    untouched — this widening lives only in the recurring detector.
+    Expense side: loads all outflows — not just spend-category ones — so
+    SIP/insurance mandates (txn_type investment/transfer, normally excluded
+    from spend) are surfaced as the highest-confidence recurring signal.
+    Non-mandate excluded rows (plain transfers, CC payments) are still skipped.
+    Spend analytics is untouched — this widening lives only in the recurring
+    detector.
+
+    Income side: loads standard/other credits (transfer, cc_payment, investment
+    and refund types excluded — own-money moves and refunds aren't income) and
+    groups them via income_series_key, so a monthly salary credit becomes a
+    recurring income series. Income series are surfaced in /v1/recurring with
+    direction="income" and are never materialized as subscription bills
+    (api/services/bills.py).
     """
-    rows = await db.execute(
+    base = (
         select(
             Transaction.txn_date,
             Transaction.amount,
@@ -278,15 +369,30 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
             Transaction.txn_type,
         )
         .where(Transaction.person_id == person_id)
-        .where(Transaction.amount < 0)
         .where(Transaction.nature.is_(None))  # "not my money" flows aren't subscriptions
         .order_by(Transaction.txn_date)
     )
-    all_rows = rows.all()
+    expense_rows = (await db.execute(base.where(Transaction.amount < 0))).all()
+    income_rows = (
+        await db.execute(
+            base.where(Transaction.amount > 0).where(
+                Transaction.txn_type.notin_(_INCOME_EXCLUDED)
+            )
+        )
+    ).all()
 
-    # key -> (kind, label, [(date, amount), ...])
-    groups: dict[str, tuple[str, str, list[tuple[date, float]]]] = {}
-    for r in all_rows:
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+    groups.update(_group_expense_rows(expense_rows))
+    groups.update(_group_income_rows(income_rows))
+    return _results_from_groups(groups)
+
+
+def _group_expense_rows(
+    rows,
+) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]]:
+    """Group outgoing rows into (direction, key) -> (kind, label, [(date, abs amount)])."""
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+    for r in rows:
         sk = series_key(r.description_raw, r.merchant_clean)
         if sk is None:
             continue
@@ -294,12 +400,35 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
         # Excluded-type rows only count when they carry a mandate signal.
         if r.txn_type in _EXCLUDED and kind != 'MANDATE':
             continue
-        if key not in groups:
-            groups[key] = (kind, label, [])
-        groups[key][2].append((r.txn_date, abs(float(r.amount))))
+        gk = ("expense", key)
+        if gk not in groups:
+            groups[gk] = (kind, label, [])
+        groups[gk][2].append((r.txn_date, abs(float(r.amount))))
+    return groups
 
+
+def _group_income_rows(
+    rows,
+) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]]:
+    """Group incoming rows into (direction, key) -> (kind, label, [(date, abs amount)])."""
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+    for r in rows:
+        sk = income_series_key(r.description_raw, r.merchant_clean)
+        if sk is None:
+            continue
+        kind, key, label = sk
+        gk = ("income", key)
+        if gk not in groups:
+            groups[gk] = (kind, label, [])
+        groups[gk][2].append((r.txn_date, abs(float(r.amount))))
+    return groups
+
+
+def _results_from_groups(
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]],
+) -> list[RecurringResult]:
     results: list[RecurringResult] = []
-    for key, (kind, label, entries) in groups.items():
+    for (direction, key), (kind, label, entries) in groups.items():
         if len(entries) < _MIN_OCCURRENCES:
             continue
         months = {(d.year, d.month) for d, _ in entries}
@@ -339,6 +468,7 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
             last_seen=last_seen,
             median_gap_days=round(median_gap) if median_gap is not None else None,
             next_expected=next_expected,
+            direction=direction,
         ))
 
     results.sort(key=lambda r: r.typical_amount, reverse=True)

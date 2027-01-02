@@ -56,6 +56,25 @@ Keyed `UNIQUE(person_id, merchant_key)`. Status lifecycle:
 (amounts, occurrences, last_seen, next_expected) refresh. `LIVE_STATUSES`
 (active+confirmed) are what the spend panel + bill materializer read.
 
+## Direction: expense vs income (migration 0049)
+
+`recurring_series.direction` is `'expense'` (default) or `'income'`. Detection
+(`detect_recurring`) scans two directions:
+
+- **expense** — outflows (`amount < 0`), keyed by `series_key` (merchant key).
+- **income** — eligible credits (`amount > 0`, `txn_type` not in
+  transfer/cc_payment/investment/refund, `nature IS NULL`), keyed by
+  `income_series_key` (keyword "salary/pension/interest/dividend/rent received"
+  → merchant_clean → bank + account last-4 → description fallback).
+  A monthly salary credit therefore becomes an active income series
+  (`IDBI Bank credit ••6953` or `Salary` when the text names it).
+
+Identity for upsert is `(person_id, direction, merchant_key)` — an expense
+"rent" and an income "rent" never collide. Income series are exposed via
+`GET /v1/recurring` (`direction: "income"`) for review/tracking but are
+**never** materialized as subscription bills and are excluded from
+`/v1/recurring/price-changes` and bill amount anomalies.
+
 ## LLM adjudication (`recurring_sync.adjudicate_candidates`)
 
 Batches un-adjudicated `candidate` series through `categorization.complete_text`

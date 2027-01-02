@@ -707,3 +707,108 @@ def test_onecard_youve_paid_spend_sms():
     assert r.direction == "debit"
     assert r.amount == Decimal("100.17")
     assert r.merchant == "Openai *chatgpt Subscr"
+
+
+# ── IDBI Bank savings credits (VM-IDBIBK-S) ──────────────────────────────────
+# Real samples — monthly salary credits:
+#   "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking.
+#    Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+# The account mask is NN+5 digits and the date has no year.
+
+IDBI_SALARY_DEC_SMS = (
+    "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. "
+    "Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+)
+_IDBI_DEC_RECV = datetime(2026, 12, 3, 18, 49, 0)
+
+IDBI_SALARY_JAN_SMS = (
+    "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. "
+    "Bal INR 85068.63 (incl. of chq in clg) as of 02 JAN 13:57 hrs."
+)
+_IDBI_JAN_RECV = datetime(2027, 1, 2, 13, 57, 0)
+
+
+def test_idbi_salary_credit_amount_and_direction():
+    r = parse_sms(IDBI_SALARY_DEC_SMS, "VM-IDBIBK-S", _IDBI_DEC_RECV)
+    assert r is not None
+    assert r.amount == Decimal("84800.00")
+    assert r.direction == "credit"
+    assert r.txn_type.value == "standard"  # salary credit counts as income
+
+
+def test_idbi_salary_credit_account_and_bank():
+    r = parse_sms(IDBI_SALARY_DEC_SMS, "VM-IDBIBK-S", _IDBI_DEC_RECV)
+    assert r is not None
+    assert r.account_last4 == "6953"  # trailing 4 of NN26953
+    assert r.account_kind == "savings"
+    assert r.bank == "idbi"
+    assert r.description_raw == IDBI_SALARY_DEC_SMS
+
+
+def test_idbi_salary_credit_balance_and_date():
+    r = parse_sms(IDBI_SALARY_DEC_SMS, "VM-IDBIBK-S", _IDBI_DEC_RECV)
+    assert r is not None
+    assert r.available_balance == Decimal("84800.63")
+    assert r.txn_date == date(2026, 12, 3)
+    assert r.merchant is None  # "Net Banking" is a channel, not a counterparty
+
+
+def test_idbi_salary_credit_january_sample():
+    r = parse_sms(IDBI_SALARY_JAN_SMS, "VM-IDBIBK-S", _IDBI_JAN_RECV)
+    assert r is not None
+    assert r.txn_date == date(2027, 1, 2)
+    assert r.available_balance == Decimal("85068.63")
+    assert r.amount == Decimal("84800.00")
+
+
+def test_idbi_date_year_inferred_backwards_across_new_year():
+    # Received 01-JAN 00:05, alert stamped "as of 31 DEC 23:55 hrs." → prior year.
+    sms = (
+        "IDBI Bank A/c NN26953 credited for INR 500.00 through NEFT. "
+        "Bal INR 10,000.00 as of 31 DEC 23:55 hrs."
+    )
+    r = parse_sms(sms, "VM-IDBIBK-S", datetime(2027, 1, 1, 0, 5, 0))
+    assert r is not None
+    assert r.txn_date == date(2026, 12, 31)
+
+
+def test_idbi_debit_through_upi_is_not_a_merchant():
+    sms = (
+        "IDBI Bank A/c NN26953 debited for INR 1,200.00 through UPI. "
+        "Bal INR 83,668.63 (incl. of chq in clg) as of 04 DEC 10:05 hrs."
+    )
+    r = parse_sms(sms, "VM-IDBIBK-S", datetime(2026, 12, 4, 10, 5, 0))
+    assert r is not None
+    assert r.direction == "debit"
+    assert r.amount == Decimal("1200.00")
+    assert r.merchant is None
+    assert r.available_balance == Decimal("83668.63")
+
+
+def test_idbi_non_transaction_notices_are_skipped():
+    strike = (
+        "Dear Customer, Some Employee Unions have called a strike on Dec 3, 2026. "
+        "In case of branch closure,our digital banking channels will remain "
+        "available.IDBI Bank."
+    )
+    downtime = (
+        "Dear Customer, services will be down from 02:00AM to 04:00AM on 23 Sep 2026. "
+        "We regret the inconvenience-IDBI Bank"
+    )
+    assert parse_sms(strike, "VM-IDBIBK-S", datetime(2026, 12, 2, 23, 58, 0)) is None
+    assert parse_sms(downtime, "VM-IDBIBK-S", datetime(2026, 9, 22, 22, 0, 0)) is None
+
+
+def test_generic_fallback_long_account_mask_takes_trailing_four():
+    # Non-IDBI sender whose format has no bespoke parser: the generic fallback
+    # must accept 5+ digit masks (NN26953) and use their trailing 4 digits.
+    sms = (
+        "A/c NN26953 credited for INR 500.00 through Net Banking. "
+        "Bal INR 1000.00 as of 05 DEC 09:00 hrs."
+    )
+    r = parse_sms(sms, "VM-SBINB-S", datetime(2026, 12, 5, 9, 0, 0))
+    assert r is not None
+    assert r.account_last4 == "6953"
+    assert r.bank == "SBI"
+    assert r.direction == "credit"
+    assert r.amount == Decimal("500.00")

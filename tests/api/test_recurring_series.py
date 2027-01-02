@@ -212,3 +212,122 @@ async def test_upsert_does_not_duplicate(db_session, person_with_account):
     )).scalars().all()
     assert len(rows) == 1
     assert rows[0].occurrences == 4
+
+
+# ── Recurring income (salary credits) ─────────────────────────────────────────
+
+_IDBI_SALARY_SMS = (
+    "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. "
+    "Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+)
+
+
+async def test_salary_sms_credits_surface_as_income_series(db_session, person_with_account):
+    # Three monthly IDBI salary credits (positive, standard) — detection must
+    # persist them as an ACTIVE income series, not an expense series.
+    person, acct = person_with_account
+    for i in range(3):
+        db_session.add(_txn(
+            person, acct, amount=Decimal("84800.00"), txn_type=TxnType.standard,
+            source="sms", txn_date=date.today() - timedelta(days=30 * i),
+            description_raw=_IDBI_SALARY_SMS, merchant_clean=None,
+        ))
+    await db_session.commit()
+
+    stats = await sync_recurring_series(db_session, person.id, use_llm=False)
+    assert stats["high"] >= 1
+
+    series = await list_series(db_session, person.id)
+    income = [s for s in series if s.direction == "income"]
+    assert len(income) == 1
+    sal = income[0]
+    assert sal.merchant_label == "IDBI Bank credit ••6953"
+    assert sal.status == "active"
+    assert sal.cadence == "monthly"
+    assert sal.confidence == "high"
+    assert Decimal(str(sal.typical_amount)) == Decimal("84800.00")
+    assert sal.occurrences == 3
+    assert sal.next_expected is not None
+    assert all(s.direction == "expense" for s in series if s is not sal)
+
+
+async def test_salary_credits_group_across_sources(db_session, person_with_account):
+    # Mixed sources: some rows carry a categorizer merchant label, others don't;
+    # a salary keyword in the description must group them all under "Salary".
+    person, acct = person_with_account
+    rows = [
+        ("ACH CR SALARY ACME TECHNOLOGIES", None),
+        ("ACH CR SALARY ACME TECHNOLOGIES", "Acme Technologies"),
+        ("NEFT CR SALARY ACME TECHNOLOGIES", None),
+    ]
+    for i, (desc, mc) in enumerate(rows):
+        db_session.add(_txn(
+            person, acct, amount=Decimal("120000.00"), txn_type=TxnType.standard,
+            txn_date=date.today() - timedelta(days=30 * i),
+            description_raw=desc, merchant_clean=mc,
+        ))
+    await db_session.commit()
+
+    await sync_recurring_series(db_session, person.id, use_llm=False)
+    income = [s for s in await list_series(db_session, person.id) if s.direction == "income"]
+    assert len(income) == 1
+    assert income[0].merchant_label == "Salary"
+    assert income[0].occurrences == 3
+
+
+async def test_transfers_and_refunds_are_not_recurring_income(db_session, person_with_account):
+    # Moving your own money / getting refunds back repeats monthly too, but it
+    # is not income.
+    person, acct = person_with_account
+    for i in range(3):
+        d = date.today() - timedelta(days=30 * i)
+        db_session.add(_txn(
+            person, acct, amount=Decimal("5000.00"), txn_type=TxnType.transfer,
+            txn_date=d, description_raw="ACH CR SALARY TRANSFER TO SELF",
+        ))
+        db_session.add(_txn(
+            person, acct, amount=Decimal("499.00"), txn_type=TxnType.refund,
+            txn_date=d, description_raw="UPI-NETFLIX-refund@hdfcbank",
+        ))
+    await db_session.commit()
+
+    await sync_recurring_series(db_session, person.id, use_llm=False)
+    assert await list_series(db_session, person.id) == []
+
+
+async def test_variable_salary_lands_in_income_review_queue(db_session, person_with_account):
+    # Wildly varying "salary" credits still surface — as an uncertain income
+    # candidate for human review, never silently dropped.
+    person, acct = person_with_account
+    for i, amt in enumerate(["84800.00", "210000.00", "42000.00"]):
+        db_session.add(_txn(
+            person, acct, amount=Decimal(amt), txn_type=TxnType.standard,
+            txn_date=date.today() - timedelta(days=30 * i),
+            description_raw="NEFT CR SALARY ACME TECHNOLOGIES",
+        ))
+    await db_session.commit()
+
+    stats = await sync_recurring_series(db_session, person.id, use_llm=False)
+    assert stats["uncertain"] >= 1
+    candidates = await list_series(db_session, person.id, statuses=["candidate"])
+    assert len(candidates) == 1
+    assert candidates[0].direction == "income"
+
+
+async def test_income_and_expense_series_with_same_key_coexist(db_session, person_with_account):
+    # upsert identity includes direction: an expense "rent" and an income
+    # "rent" series are independent rows and never overwrite each other.
+    person, _ = person_with_account
+    kw = dict(
+        merchant_key="rent", merchant_label="Rent", kind="OTHER", cadence="monthly",
+        confidence="high", status="active", typical_amount=Decimal("25000"),
+        amount_varies=False, occurrences=3, months_seen=3, median_gap_days=30,
+        first_seen=date.today(), last_seen=date.today(), next_expected=None,
+    )
+    await upsert_series(db_session, person_id=person.id, direction="expense", **kw)
+    await upsert_series(db_session, person_id=person.id, direction="income", **kw)
+    await db_session.commit()
+    rows = (await db_session.execute(
+        select(RecurringSeries).where(RecurringSeries.person_id == person.id)
+    )).scalars().all()
+    assert sorted(r.direction for r in rows) == ["expense", "income"]

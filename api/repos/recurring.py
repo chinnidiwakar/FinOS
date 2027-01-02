@@ -38,9 +38,14 @@ async def upsert_series(
     first_seen: date | None,
     last_seen: date | None,
     next_expected: date | None,
+    direction: str = "expense",
 ) -> RecurringSeries:
     """
-    Insert or update a series identified by (person_id, merchant_key).
+    Insert or update a series identified by (person_id, direction, merchant_key).
+
+    `direction` is part of the identity: an outgoing "rent" series and an
+    incoming "rent received" credit series (or any same-key pair) are tracked
+    independently so income never merges into an expense series.
 
     For a row the user has already decided (status in STICKY_STATUSES) only the
     observed metrics refresh — status, confidence and cadence are preserved so a
@@ -49,6 +54,7 @@ async def upsert_series(
     res = await db.execute(
         select(RecurringSeries).where(
             RecurringSeries.person_id == person_id,
+            RecurringSeries.direction == direction,
             RecurringSeries.merchant_key == merchant_key,
         )
     )
@@ -88,6 +94,7 @@ async def upsert_series(
         person_id=person_id,
         merchant_key=merchant_key,
         merchant_label=merchant_label,
+        direction=direction,
         kind=kind,
         cadence=cadence,
         confidence=confidence,

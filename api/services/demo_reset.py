@@ -318,6 +318,12 @@ def _recurring_specs(today: date) -> list[dict]:
          "amount_varies": True, "occurrences": 5, "months_seen": 4, "median_gap_days": 18,
          "first_seen": back(150), "last_seen": back(9), "next_expected": fwd(9),
          "suggested_category": None, "llm_verdict": None, "llm_reason": None, "last_detected_at": now},
+        {"merchant_key": "salary", "merchant_label": "Salary", "direction": "income", "kind": "OTHER",
+         "cadence": "monthly", "confidence": "high", "status": "confirmed", "typical_amount": "120000",
+         "amount_varies": False, "occurrences": 12, "months_seen": 12, "median_gap_days": 30,
+         "first_seen": back(365), "last_seen": back(2), "next_expected": fwd(28),
+         "suggested_category": "Salary", "llm_verdict": None, "llm_reason": None,
+         "last_detected_at": now},
     ]
 
 
@@ -569,6 +575,7 @@ async def _seed_recurring(session: AsyncSession, person_id: uuid.UUID, today: da
             RecurringSeries(
                 id=uuid.uuid4(), person_id=person_id,
                 merchant_key=spec["merchant_key"], merchant_label=spec["merchant_label"],
+                direction=spec.get("direction", "expense"),
                 kind=spec["kind"], cadence=spec["cadence"], confidence=spec["confidence"],
                 status=spec["status"], typical_amount=D(spec["typical_amount"]),
                 amount_varies=spec["amount_varies"], occurrences=spec["occurrences"],

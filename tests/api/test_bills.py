@@ -571,6 +571,36 @@ async def test_materialize_recurring_creates_subscription_bill(db_session, perso
     assert any(b.source == "recurring" for b in bills)
 
 
+async def test_materialize_recurring_skips_income_series(db_session, person_with_card):
+    # A monthly salary credit is a live recurring series (direction='income')
+    # whose next_expected falls inside the lookahead window — but it must never
+    # be turned into a "subscription" bill (it's money coming in, not due out).
+    person, card = person_with_card
+    sav = Holding(
+        id=uuid.uuid4(), person_id=person.id, holding_type="savings_account",
+        nickname="IDBI Sav", institution="IDBI", currency="INR",
+        is_asset=True, metadata_={"account_number": "26953"},
+    )
+    db_session.add(sav)
+    await db_session.commit()
+
+    for i in range(3):
+        db_session.add(_txn(
+            person, sav, amount=Decimal("84800.00"), txn_type=TxnType.standard,
+            source="sms", txn_date=date.today() - timedelta(days=20 + 31 * i),
+            description_raw=(
+                "IDBI Bank A/c NN26953 credited for INR 84800.00 through Net Banking. "
+                "Bal INR 84800.63 (incl. of chq in clg) as of 03 DEC 18:49 hrs."
+            ),
+        ))
+    await db_session.commit()
+
+    created = await materialize_recurring_bills(db_session, person.id)
+    assert created == 0
+    bills = (await db_session.execute(select(Bill).where(Bill.kind == "subscription"))).scalars().all()
+    assert bills == []
+
+
 # ── Recurring bill decay: supersede + auto-expire (2026-07-08 audit) ─────────────
 #
 # Predicted recurring bills used to never retract: a shifted prediction left
