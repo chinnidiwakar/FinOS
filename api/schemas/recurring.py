@@ -30,6 +30,46 @@ class RecurringSeriesRead(BaseModel):
     llm_verdict: str | None
     llm_reason: str | None
     last_detected_at: datetime | None
+    expected_amount: Decimal | None = None
+    second_amount: Decimal | None = None
+    variable_amount: bool = False
+    source_account_id: UUID | None = None
+    next_expected_source: str = "predicted"
+
+
+class RecurringUpcomingItem(BaseModel):
+    series_id: UUID
+    merchant_label: str
+    due_date: date
+    amount: Decimal
+    direction: str
+    cadence: str
+    status: str
+    source_account_id: UUID | None = None
+    variable_amount: bool = False
+
+
+class RecurringUpcomingList(BaseModel):
+    items: list[RecurringUpcomingItem]
+    income_total: Decimal
+    expense_total: Decimal
+
+
+class RecurringCalendarEvent(BaseModel):
+    date: date
+    type: str = "recurring"
+    series_id: UUID
+    title: str
+    amount: Decimal
+    direction: str
+    cadence: str
+    source_account_id: UUID | None = None
+
+
+class RecurringAckRequest(BaseModel):
+    paid_on: date | None = None
+    shift: str = "this_and_future"  # this_and_future | this_only
+    payload_key: str | None = None
 
 
 class RecurringList(BaseModel):

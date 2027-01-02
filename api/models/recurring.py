@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Integer, Numeric, String, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -57,6 +57,18 @@ class RecurringSeries(Base):
     llm_verdict: Mapped[str | None] = mapped_column(String)   # recurring | one_off | unsure
     llm_reason: Mapped[str | None] = mapped_column(String)
     last_detected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Scheduling metadata (migration 0052): expected/second most-common amounts,
+    # variability flag, source account and how next_expected was derived.
+    expected_amount: Mapped[float | None] = mapped_column(Numeric(18, 4))
+    second_amount: Mapped[float | None] = mapped_column(Numeric(18, 4))
+    variable_amount: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    source_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("holdings.id", ondelete="SET NULL")
+    )
+    next_expected_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="predicted", server_default="predicted"
+    )
+    last_ack_payload_key: Mapped[str | None] = mapped_column(String(128))
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

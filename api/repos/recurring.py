@@ -39,6 +39,10 @@ async def upsert_series(
     last_seen: date | None,
     next_expected: date | None,
     direction: str = "expense",
+    expected_amount: Decimal | None = None,
+    second_amount: Decimal | None = None,
+    variable_amount: bool = False,
+    source_account_id: UUID | None = None,
 ) -> RecurringSeries:
     """
     Insert or update a series identified by (person_id, direction, merchant_key).
@@ -72,6 +76,10 @@ async def upsert_series(
         existing.first_seen = first_seen
         existing.last_seen = last_seen
         existing.next_expected = next_expected
+        existing.expected_amount = expected_amount if expected_amount is not None else typical_amount
+        existing.second_amount = second_amount
+        existing.variable_amount = variable_amount
+        existing.source_account_id = source_account_id
         existing.last_detected_at = now
         # Classification only refreshes for detector-managed rows. A series
         # the LLM already confirmed "recurring" is also protected even though
@@ -107,6 +115,10 @@ async def upsert_series(
         first_seen=first_seen,
         last_seen=last_seen,
         next_expected=next_expected,
+        expected_amount=expected_amount if expected_amount is not None else typical_amount,
+        second_amount=second_amount,
+        variable_amount=variable_amount,
+        source_account_id=source_account_id,
         last_detected_at=now,
     )
     db.add(series)

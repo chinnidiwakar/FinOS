@@ -406,6 +406,9 @@ async def mark_transaction_recurring(
             first_seen=txn.txn_date,
             last_seen=txn.txn_date,
             next_expected=next_expected,
+            expected_amount=abs(Decimal(txn.amount)),
+            variable_amount=False,
+            source_account_id=txn.account_id,
         )
     else:
         series = existing

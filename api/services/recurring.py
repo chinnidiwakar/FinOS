@@ -281,6 +281,10 @@ class RecurringResult:
     median_gap_days: int | None
     next_expected: date | None
     direction: str = "expense"  # 'expense' | 'income'
+    expected_amount: float | None = None
+    second_amount: float | None = None
+    variable_amount: bool = False
+    source_account_id: UUID | None = None
 
 
 def _cv(values: list[float]) -> float:
@@ -367,6 +371,7 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
             Transaction.description_raw,
             Transaction.merchant_clean,
             Transaction.txn_type,
+            Transaction.account_id,
         )
         .where(Transaction.person_id == person_id)
         .where(Transaction.nature.is_(None))  # "not my money" flows aren't subscriptions
@@ -381,7 +386,7 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
         )
     ).all()
 
-    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]] = {}
     groups.update(_group_expense_rows(expense_rows))
     groups.update(_group_income_rows(income_rows))
     return _results_from_groups(groups)
@@ -389,9 +394,9 @@ async def detect_recurring(db: AsyncSession, person_id: UUID) -> list[RecurringR
 
 def _group_expense_rows(
     rows,
-) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]]:
-    """Group outgoing rows into (direction, key) -> (kind, label, [(date, abs amount)])."""
-    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]]:
+    """Group outgoing rows into (direction, key) -> (kind, label, [(date, abs amount, account_id)])."""
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]] = {}
     for r in rows:
         sk = series_key(r.description_raw, r.merchant_clean)
         if sk is None:
@@ -403,15 +408,15 @@ def _group_expense_rows(
         gk = ("expense", key)
         if gk not in groups:
             groups[gk] = (kind, label, [])
-        groups[gk][2].append((r.txn_date, abs(float(r.amount))))
+        groups[gk][2].append((r.txn_date, abs(float(r.amount)), getattr(r, "account_id", None)))
     return groups
 
 
 def _group_income_rows(
     rows,
-) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]]:
-    """Group incoming rows into (direction, key) -> (kind, label, [(date, abs amount)])."""
-    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]] = {}
+) -> dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]]:
+    """Group incoming rows into (direction, key) -> (kind, label, [(date, abs amount, account_id)])."""
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]] = {}
     for r in rows:
         sk = income_series_key(r.description_raw, r.merchant_clean)
         if sk is None:
@@ -420,23 +425,25 @@ def _group_income_rows(
         gk = ("income", key)
         if gk not in groups:
             groups[gk] = (kind, label, [])
-        groups[gk][2].append((r.txn_date, abs(float(r.amount))))
+        groups[gk][2].append((r.txn_date, abs(float(r.amount)), getattr(r, "account_id", None)))
     return groups
 
 
 def _results_from_groups(
-    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float]]]],
+    groups: dict[tuple[str, str], tuple[str, str, list[tuple[date, float, object]]]],
 ) -> list[RecurringResult]:
+    from collections import Counter
+
     results: list[RecurringResult] = []
     for (direction, key), (kind, label, entries) in groups.items():
         if len(entries) < _MIN_OCCURRENCES:
             continue
-        months = {(d.year, d.month) for d, _ in entries}
+        months = {(d.year, d.month) for d, _, _ in entries}
         if len(months) < _MIN_MONTHS and kind != 'MANDATE':
             continue
 
-        dates = sorted(d for d, _ in entries)
-        amounts = [a for _, a in entries]
+        dates = sorted(d for d, _, _ in entries)
+        amounts = [a for _, a, _ in entries]
         gaps = [(dates[i + 1] - dates[i]).days for i in range(len(dates) - 1)]
         median_gap = statistics.median(gaps) if gaps else None
         gap_cv = _cv([float(g) for g in gaps]) if len(gaps) >= 2 else 0.0
@@ -453,6 +460,12 @@ def _results_from_groups(
 
         last_seen = max(dates)
         next_expected = (last_seen + timedelta(days=round(median_gap))) if median_gap else None
+        typical = statistics.median(amounts)
+        rounded = Counter(round(a, 2) for a in amounts)
+        top = rounded.most_common(2)
+        second_amount = top[1][0] if len(top) >= 2 else None
+        accounts = Counter(a for _, _, a in entries if a is not None)
+        source_account_id = accounts.most_common(1)[0][0] if accounts else None
 
         results.append(RecurringResult(
             merchant=label,
@@ -460,7 +473,7 @@ def _results_from_groups(
             kind=kind,
             cadence=cadence,
             confidence=confidence,
-            typical_amount=statistics.median(amounts),
+            typical_amount=typical,
             amount_varies=amount_cv >= 0.25,
             months_seen=len(months),
             occurrences=len(entries),
@@ -469,6 +482,10 @@ def _results_from_groups(
             median_gap_days=round(median_gap) if median_gap is not None else None,
             next_expected=next_expected,
             direction=direction,
+            expected_amount=typical,
+            second_amount=second_amount,
+            variable_amount=amount_cv >= 0.05 or len(top) >= 2,
+            source_account_id=source_account_id,
         ))
 
     results.sort(key=lambda r: r.typical_amount, reverse=True)

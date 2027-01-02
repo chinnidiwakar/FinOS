@@ -19,6 +19,7 @@ from api.core.deps import DB, PersonID
 from api.repos import bill_digests
 from api.repos import bills as repo
 from api.schemas.bills import (
+    BillAnomalyRead,
     BillCreate,
     BillDigestRead,
     BillPatch,
@@ -100,6 +101,25 @@ async def bills_summary(person_id: PersonID, db: DB):
         overdue_total=sum((b.amount_due for b in overdue), Decimal(0)),
         due_soon_total=sum((b.amount_due for b in due_soon), Decimal(0)),
     )
+
+
+@router.get("/anomalies", response_model=list[BillAnomalyRead])
+async def bill_anomalies(person_id: PersonID, db: DB):
+    """Open bills whose amount due is >25% above their trailing average."""
+    from api.services.bills import _amount_anomalies
+
+    open_bills = await repo.list_open(db, person_id)
+    anomalies = await _amount_anomalies(db, person_id, open_bills)
+    return [
+        BillAnomalyRead(
+            bill_id=bill.id,
+            biller=bill.biller,
+            due_date=bill.due_date,
+            amount_due=bill.amount_due,
+            pct_over=float(pct),
+        )
+        for bill, pct in anomalies
+    ]
 
 
 @router.post("", response_model=BillRead, status_code=201)

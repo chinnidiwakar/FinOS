@@ -9,19 +9,24 @@ PATCH /v1/recurring/{id}       — record a user verdict (confirm/reject/dismiss
 from __future__ import annotations
 
 from datetime import date as _date
+from datetime import timedelta as _timedelta
 from decimal import Decimal as _Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel as _BaseModel
 
 from api.core.deps import DB, PersonID
 from api.models.recurring import ACTIVE, CANDIDATE, CONFIRMED, DISMISSED, LIVE_STATUSES, REJECTED
 from api.repos import recurring as repo
 from api.schemas.recurring import (
+    RecurringAckRequest,
+    RecurringCalendarEvent,
     RecurringList,
     RecurringSeriesRead,
     RecurringSyncResult,
+    RecurringUpcomingItem,
+    RecurringUpcomingList,
     RecurringVerdict,
 )
 from api.services.recurring_sync import sync_recurring_series
@@ -138,3 +143,136 @@ async def get_price_changes(person_id: PersonID, db: DB):
         if key in keys and key not in latest_by_key:
             latest_by_key[key] = (abs(_Decimal(str(t.amount))), t.txn_date)
     return detect_price_changes(live, latest_by_key)
+
+
+# ── Scheduling: upcoming occurrences, calendar events, acknowledgement ──────
+
+def _gap_days(series) -> int | None:
+    cadence = (series.cadence or "").lower()
+    fixed = {"monthly": 30, "quarterly": 91, "annual": 365}
+    if cadence in fixed:
+        return fixed[cadence]
+    if series.median_gap_days and series.median_gap_days > 0:
+        return series.median_gap_days
+    if cadence == "mandate":
+        return 30
+    return None
+
+
+def _series_amount(series) -> _Decimal:
+    value = series.expected_amount if series.expected_amount is not None else series.typical_amount
+    return _Decimal(str(value)).quantize(_Decimal("0.01"))
+
+
+def _occurrences(series, start: _date, end: _date, *, limit: int = 200) -> list[_date]:
+    gap = _gap_days(series)
+    if not gap or gap <= 0:
+        return []
+    anchor = series.next_expected or (
+        series.last_seen + _timedelta(days=gap) if series.last_seen else None
+    )
+    if anchor is None:
+        return []
+    if anchor < start:
+        steps = ((start - anchor).days + gap - 1) // gap
+        anchor = anchor + _timedelta(days=steps * gap)
+    out: list[_date] = []
+    current = anchor
+    while current <= end and len(out) < limit:
+        if current >= start:
+            out.append(current)
+        current = current + _timedelta(days=gap)
+    return out
+
+
+@router.get("/upcoming", response_model=RecurringUpcomingList)
+async def upcoming_recurring(
+    person_id: PersonID,
+    db: DB,
+    days: int = Query(default=30, ge=1, le=365),
+):
+    """Projected live-series occurrences for the next `days` days, with totals."""
+    today = _date.today()
+    end = today + _timedelta(days=days)
+    live = await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
+    items: list[RecurringUpcomingItem] = []
+    income_total = _Decimal("0.00")
+    expense_total = _Decimal("0.00")
+    for series in live:
+        amount = _series_amount(series)
+        for due in _occurrences(series, today, end):
+            items.append(
+                RecurringUpcomingItem(
+                    series_id=series.id,
+                    merchant_label=series.merchant_label,
+                    due_date=due,
+                    amount=amount,
+                    direction=series.direction,
+                    cadence=series.cadence,
+                    status=series.status,
+                    source_account_id=series.source_account_id,
+                    variable_amount=bool(series.variable_amount),
+                )
+            )
+            if series.direction == "income":
+                income_total += amount
+            else:
+                expense_total += amount
+    items.sort(key=lambda item: (item.due_date, item.merchant_label.lower()))
+    return RecurringUpcomingList(
+        items=items, income_total=income_total, expense_total=expense_total
+    )
+
+
+@router.get("/calendar", response_model=list[RecurringCalendarEvent])
+async def recurring_calendar(
+    person_id: PersonID,
+    db: DB,
+    from_date: _date = Query(alias="from"),
+    to_date: _date = Query(alias="to"),
+):
+    """Projected recurring-series occurrences between two dates (calendar UI)."""
+    if to_date < from_date:
+        raise HTTPException(status_code=422, detail="to must be on or after from")
+    live = await repo.list_series(db, person_id, statuses=list(LIVE_STATUSES))
+    events: list[RecurringCalendarEvent] = []
+    for series in live:
+        amount = _series_amount(series)
+        for due in _occurrences(series, from_date, to_date):
+            events.append(
+                RecurringCalendarEvent(
+                    date=due,
+                    series_id=series.id,
+                    title=series.merchant_label,
+                    amount=amount,
+                    direction=series.direction,
+                    cadence=series.cadence,
+                    source_account_id=series.source_account_id,
+                )
+            )
+    events.sort(key=lambda e: (e.date, e.title.lower()))
+    return events
+
+
+@router.post("/{series_id}/ack", response_model=RecurringSeriesRead)
+async def ack_recurring(
+    series_id: UUID, body: RecurringAckRequest, person_id: PersonID, db: DB
+):
+    """Acknowledge an occurrence: record payload key and optionally shift the schedule."""
+    if body.shift not in ("this_and_future", "this_only"):
+        raise HTTPException(status_code=422, detail="shift must be this_and_future or this_only")
+    series = await repo.get_series(db, person_id, series_id)
+    if series is None:
+        raise HTTPException(status_code=404, detail="Recurring series not found")
+    if body.payload_key:
+        series.last_ack_payload_key = body.payload_key
+    if body.shift == "this_and_future":
+        gap = _gap_days(series) or 30
+        base = body.paid_on or series.next_expected or _date.today()
+        series.next_expected = base + _timedelta(days=gap)
+        series.next_expected_source = "ack"
+        if body.paid_on and (series.last_seen is None or body.paid_on > series.last_seen):
+            series.last_seen = body.paid_on
+    await db.commit()
+    await db.refresh(series)
+    return RecurringSeriesRead.model_validate(series)

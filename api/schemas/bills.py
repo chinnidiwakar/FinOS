@@ -91,6 +91,14 @@ class RejectBillPaymentRequest(BaseModel):
     txn_id: UUID
 
 
+class BillAnomalyRead(BaseModel):
+    bill_id: UUID
+    biller: str
+    due_date: date
+    amount_due: Decimal
+    pct_over: float
+
+
 class PriceHistoryEntry(BaseModel):
     bill_id: UUID
     due_date: date

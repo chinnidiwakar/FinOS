@@ -70,6 +70,10 @@ async def _persist_detections(db: AsyncSession, person_id: UUID) -> list[Recurri
             first_seen=r.first_seen,
             last_seen=r.last_seen,
             next_expected=r.next_expected,
+            expected_amount=Decimal(str(r.expected_amount)) if r.expected_amount is not None else None,
+            second_amount=Decimal(str(r.second_amount)) if r.second_amount is not None else None,
+            variable_amount=r.variable_amount,
+            source_account_id=r.source_account_id,
         )
     await db.flush()
     return results
